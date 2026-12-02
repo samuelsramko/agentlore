@@ -1,0 +1,67 @@
+# teamctx prune
+
+Keeps the shared context small and current. Every rule costs context in every session, and a rule about code
+that no longer exists teaches agents the wrong thing.
+
+## Usage
+
+```
+teamctx prune [--json]                  report only
+teamctx prune --write --in-place        delete expired and duplicate rules here, then recompile
+teamctx prune --write --pr | --pr       the same on a branch with a pull request (needs promote; see below)
+teamctx prune --issue                   open or update the weekly review issue (CI)
+```
+
+Report mode changes nothing and exits 0 whether or not there is something to prune, so the weekly CI job only
+fails when it cannot run. `--json` prints the report (`expired`, `duplicates`, `stale`, `superseded`,
+`lowSignal`, `total`, `deletable`), plus `deleted` and `compiled` with `--in-place` and `issue` with `--issue`.
+
+## What it reports
+
+| Item | Why | Deleted by `--write`? |
+|---|---|---|
+| Expired rules | past `expires`; they no longer compile, the file is dead weight | yes |
+| Duplicates | two rules with similarity >= 0.8; one is enough | yes, the lower-ranked one |
+| Stale refs | a live rule or decision depends on a file or symbol that is gone | no, a person must update it |
+| Superseded decisions still in use | listed in an accepted decision's `supersedes` but still `accepted` (so it still compiles), or `superseded` but still mentioned by an active rule or accepted decision | no |
+| Low-signal rules | `seen: 1`, no `refs`, and not created or updated for more than `prune.expireDays` (default 180) days | no |
+
+Duplicates keep the approved rule over a proposed one, then the higher `seen` (more developers' agents learned
+it), then the older `created`. Only rules that are near-identical to a kept rule are dropped, so a chain of
+similar rules never loses its distinct ends.
+
+A superseded decision counts as mentioned when a rule or decision names its file, `decisions/<id>`, or
+"decision <id>" / "ADR <id>". The decision that supersedes it does not count.
+
+Fix for the items that are not deleted: update or delete the stale rule, set the old decision's status to
+`superseded` and point the rule at the new decision, and either give a low-signal rule `refs` and an `expires`
+date or delete it.
+
+## --write --in-place
+
+Deletes the expired and duplicate rule files, recompiles every target, and prints what it did:
+
+```
+deleted     old-flag (expired)
+deleted     pnpm-installs (duplicate of use-pnpm)
+teamctx prune: deleted 2 rules; recompiled CLAUDE.md, AGENTS.md
+```
+
+Review the diff, commit it and open a pull request; merging it is the approval.
+
+## --pr
+
+The specification has `--write` open a branch and pull request through the promote machinery, without touching
+your working tree. This version does not have promote yet: `--pr`, and `--write` without `--in-place`, exit 2 with
+a message and change nothing.
+
+## --issue
+
+For the weekly CI job (`mode: review`). Finds an open issue titled exactly "teamctx: weekly context review" with
+`gh issue list --search "teamctx: weekly context review in:title" --state open`, then updates its body with
+`gh issue edit <n> --body-file -`, or creates it with `gh issue create`. When there is nothing to report and no
+issue is open, it creates nothing. The body lists ids, paths and dates only, never rule text.
+
+When `gh` is not installed or neither `GH_TOKEN` nor `GITHUB_TOKEN` is set, it skips quietly and writes the
+Markdown report to stdout, so the CI log still has it. When a `gh` call fails, it prints which one and exits 2.
+The installed workflow grants `issues: write` for this.
