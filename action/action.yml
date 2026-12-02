@@ -1,0 +1,59 @@
+name: teamctx
+description: Check a team's shared agent rules on pull requests (lint, compile --check) and review them on a schedule (prune --issue).
+author: teamctx
+branding:
+  icon: users
+  color: blue
+
+inputs:
+  mode:
+    description: "check: run `teamctx lint`, then `teamctx compile --check` (for pull requests). review: run `teamctx prune --issue` (for a weekly schedule; needs `issues: write`)."
+    required: false
+    default: check
+  node-version:
+    description: Node.js version used to run teamctx (18 or later).
+    required: false
+    default: "20"
+  working-directory:
+    description: Directory inside the repository to run teamctx in.
+    required: false
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: Check the mode input
+      shell: bash
+      env:
+        TEAMCTX_MODE: ${{ inputs.mode }}
+      run: |
+        case "$TEAMCTX_MODE" in
+          check|review) ;;
+          *) echo "::error title=teamctx::unknown mode '$TEAMCTX_MODE'; use check or review"; exit 2 ;;
+        esac
+
+    - name: Set up Node.js
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: teamctx lint
+      if: inputs.mode == 'check'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: node "$GITHUB_ACTION_PATH/../bin/teamctx.js" lint
+
+    # Runs even when lint failed, so one CI run reports both problems.
+    - name: teamctx compile --check
+      if: ${{ !cancelled() && inputs.mode == 'check' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: node "$GITHUB_ACTION_PATH/../bin/teamctx.js" compile --check
+
+    - name: teamctx prune --issue
+      if: inputs.mode == 'review'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: node "$GITHUB_ACTION_PATH/../bin/teamctx.js" prune --issue

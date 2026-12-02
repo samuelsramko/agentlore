@@ -82,3 +82,11 @@ test('scrub removes secrets, emails and home paths', () => {
   assert.ok(s.redactions >= 5)
   assert.equal(scrub('Use pnpm, not npm. See src/payments/ledger.ts.').redactions, 0)
 })
+
+test('scrub leaves long identifiers alone but catches random tokens', () => {
+  for (const ok of ['use-the-shared-payments-ledger-service-for-writes', 'TEAMCTX_PROMOTE_MIN_INTERVAL_HOURS_DEFAULT', 'createPaymentLedgerEntryWithIdempotencyKey', 'feature_flag_new_checkout_flow_2026_rollout']) {
+    assert.equal(scrub(`Call ${ok} first.`).redactions, 0, ok)
+  }
+  assert.ok(scrub('key Zq8Lk2PwX9vNm4TrB7cYh3JsD6fGa1Ue0').redactions >= 1)
+  assert.ok(scrub('hex 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08').redactions >= 1)
+})

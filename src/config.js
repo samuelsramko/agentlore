@@ -11,6 +11,7 @@ export const DEFAULTS = Object.freeze({
     sources: ['claude-memory', 'claude-local', 'codex', 'cursor-local'],
     transcripts: false,
     includeUserLevel: false,
+    backfillDays: 30,
   },
   promote: {
     auto: true,
