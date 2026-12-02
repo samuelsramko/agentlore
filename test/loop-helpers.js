@@ -1,4 +1,4 @@
-// Shared fixtures for the promote and hook tests: an isolated HOME/git config, a fake `gh`, and a repo with a bare origin.
+// Fixtures for the promote and hook tests: an isolated HOME/git config, a fake `gh`, and a repo with a bare origin.
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

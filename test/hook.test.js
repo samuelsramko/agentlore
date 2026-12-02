@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { cli, git, isolate, makeRepo, waitFor } from './helpers.js'
+import { cli, git, isolate, makeRepo, waitFor } from './loop-helpers.js'
 import { stateDir } from '../src/paths.js'
 import { CONFLICT_HEADER, STALE_HEADER, parsePayload, readStdin, sessionStart, syncPostCommitHook } from '../src/commands/hook.js'
 
