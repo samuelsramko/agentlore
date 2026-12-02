@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// End-to-end test: drives the real CLI (bin/teamctx.js) through the whole lifecycle.
+// End-to-end test: drives the real CLI (bin/agentlore.js) through the whole lifecycle.
 //
 //   node scripts/e2e.mjs [--keep]
 //
-// Everything runs in a fresh temp directory: HOME, TEAMCTX_HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and
+// Everything runs in a fresh temp directory: HOME, AGENTLORE_HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and
 // GIT_CONFIG_GLOBAL point inside it, `origin` is a local bare repository, and a fake `gh` that only
 // records its arguments comes first on PATH. Nothing reads your real config or touches the network.
 //
 // Exit codes: 0 every step passed, 1 a step failed (the sandbox is kept for inspection),
-// 2 the environment cannot run the test (no git, Windows). --keep (or TEAMCTX_E2E_KEEP=1) keeps
+// 2 the environment cannot run the test (no git, Windows). --keep (or AGENTLORE_E2E_KEEP=1) keeps
 // the sandbox after a pass too.
 
 import { spawnSync } from 'node:child_process'
@@ -17,14 +17,14 @@ import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const BIN = fileURLToPath(new URL('../bin/teamctx.js', import.meta.url))
-const KEEP = process.argv.includes('--keep') || process.env.TEAMCTX_E2E_KEEP === '1'
+const BIN = fileURLToPath(new URL('../bin/agentlore.js', import.meta.url))
+const KEEP = process.argv.includes('--keep') || process.env.AGENTLORE_E2E_KEEP === '1'
 const HOOK_BUDGET_MS = 500
 const BACKGROUND_WAIT_MS = 20_000
 
 // The markers from SPEC.md "Markers". Hard-coded on purpose: this test checks the contract, not the code.
-const BEGIN = '<!-- teamctx:begin -->'
-const END = '<!-- teamctx:end -->'
+const BEGIN = '<!-- agentlore:begin -->'
+const END = '<!-- agentlore:end -->'
 
 // Synthetic inputs. The email must be scrubbed; the `type: user` memory must never leave the machine.
 const ORIGINAL_CLAUDE_MD = '# Example app\n\nRun `npm test` before pushing.\n'
@@ -58,10 +58,10 @@ if (gitVersion.status !== 0) {
 
 // ---------------------------------------------------------------- sandbox
 
-const base = realpathSync(mkdtempSync(join(tmpdir(), 'teamctx-e2e-')))
+const base = realpathSync(mkdtempSync(join(tmpdir(), 'agentlore-e2e-')))
 const P = {
   home: join(base, 'home'),
-  teamctxHome: join(base, 'teamctx-home'),
+  agentloreHome: join(base, 'agentlore-home'),
   claudeDir: join(base, 'claude-config'),
   codexHome: join(base, 'codex-home'),
   gitConfig: join(base, 'gitconfig'),
@@ -79,13 +79,13 @@ function sandboxEnv() {
   const env = {}
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue
-    if (/^(GIT_|TEAMCTX_|CLAUDE|ANTHROPIC_|CODEX_|GH_|GITHUB_)/.test(k)) continue
+    if (/^(GIT_|AGENTLORE_|CLAUDE|ANTHROPIC_|CODEX_|GH_|GITHUB_)/.test(k)) continue
     env[k] = v
   }
   return {
     ...env,
     HOME: P.home,
-    TEAMCTX_HOME: P.teamctxHome,
+    AGENTLORE_HOME: P.agentloreHome,
     CLAUDE_CONFIG_DIR: P.claudeDir,
     CODEX_HOME: P.codexHome,
     GIT_CONFIG_GLOBAL: P.gitConfig,
@@ -97,10 +97,10 @@ function sandboxEnv() {
 }
 const ENV = sandboxEnv()
 
-// A fake gh: records each call as one JSON line and prints the few answers teamctx needs.
+// A fake gh: records each call as one JSON line and prints the few answers agentlore needs.
 // The shebang is this Node binary, so it works whatever PATH holds.
 const FAKE_GH = `#!${process.execPath}
-// Fake gh for the teamctx e2e test. Records every call; never touches the network.
+// Fake gh for the agentlore e2e test. Records every call; never touches the network.
 import('node:fs').then(({ appendFileSync, readFileSync }) => {
   const args = process.argv.slice(2)
   const i = args.indexOf('--body-file')
@@ -110,7 +110,7 @@ import('node:fs').then(({ appendFileSync, readFileSync }) => {
   const cmd = args.slice(0, 2).join(' ')
   const json = args.some((a) => a === '--json' || a.startsWith('--json='))
   const say = (s) => process.stdout.write(s + '\\n')
-  if (args[0] === '--version') say('gh version 0.0.0 (teamctx e2e fake)')
+  if (args[0] === '--version') say('gh version 0.0.0 (agentlore e2e fake)')
   else if (cmd === 'auth status') say('Logged in to github.com (fake)')
   else if (cmd === 'pr create') say('https://github.com/example/app/pull/1')
   else if (cmd === 'issue create') say('https://github.com/example/app/issues/1')
@@ -133,7 +133,7 @@ function git(args, cwd = P.repo) {
  * Runs the real CLI with the sandbox environment.
  * @param {string[]} args @param {{ input?: string, cwd?: string, env?: Record<string,string>, timeout?: number }} [opts]
  */
-function teamctx(args, opts = {}) {
+function agentlore(args, opts = {}) {
   const t0 = performance.now()
   const r = spawnSync(process.execPath, [BIN, ...args], {
     cwd: opts.cwd ?? P.repo,
@@ -144,10 +144,10 @@ function teamctx(args, opts = {}) {
   })
   const ms = Math.round(performance.now() - t0)
   const timedOut = r.error && /ETIMEDOUT/.test(String(r.error))
-  return { cmd: `teamctx ${args.join(' ')}`, code: timedOut ? null : r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', ms, timedOut }
+  return { cmd: `agentlore ${args.join(' ')}`, code: timedOut ? null : r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', ms, timedOut }
 }
 
-/** @param {ReturnType<typeof teamctx>} res @param {number|number[]} allowed */
+/** @param {ReturnType<typeof agentlore>} res @param {number|number[]} allowed */
 function expectExit(res, allowed) {
   const ok = [allowed].flat()
   if (res.timedOut) throw new StepError(`${res.cmd} did not finish within its timeout`, res)
@@ -169,16 +169,16 @@ function write(file, text) {
 /** @param {number} ms */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-/** Text between the teamctx markers ('' if there is no block). @param {string} text */
+/** Text between the agentlore markers ('' if there is no block). @param {string} text */
 function block(text) {
   const s = text.indexOf(BEGIN)
   const e = text.indexOf(END)
   return s === -1 || e < s ? '' : text.slice(s + BEGIN.length, e)
 }
 
-/** Per-repo state dirs under $TEAMCTX_HOME/state/. */
+/** Per-repo state dirs under $AGENTLORE_HOME/state/. */
 function stateDirs() {
-  const root = join(P.teamctxHome, 'state')
+  const root = join(P.agentloreHome, 'state')
   if (!existsSync(root)) return []
   return readdirSync(root).map((d) => join(root, d)).filter((d) => statSync(d).isDirectory())
 }
@@ -225,7 +225,7 @@ const steps = [
   {
     title: 'sandbox: bare origin, clone with a CLAUDE.md, fake gh on PATH',
     run() {
-      for (const d of [P.home, P.teamctxHome, P.claudeDir, P.codexHome, P.bin]) mkdirSync(d, { recursive: true })
+      for (const d of [P.home, P.agentloreHome, P.claudeDir, P.codexHome, P.bin]) mkdirSync(d, { recursive: true })
       write(P.gitConfig, '[user]\n\tname = Alice Example\n\temail = alice@example.com\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n[advice]\n\tdetachedHead = false\n')
       write(join(P.bin, 'gh'), FAKE_GH)
       chmodSync(join(P.bin, 'gh'), 0o755)
@@ -245,25 +245,25 @@ const steps = [
   {
     title: 'init in a repo with an existing CLAUDE.md',
     run() {
-      const r = expectExit(teamctx(['init']), 0)
+      const r = expectExit(agentlore(['init']), 0)
       const lines = r.stdout.split('\n').filter((l) => l.trim())
       check(lines.length <= 4, `init printed ${lines.length} lines, SPEC allows at most 4`, r)
 
-      check(readJson(inRepo('.teamctx/config.json')) !== null, 'init did not create a valid .teamctx/config.json')
+      check(readJson(inRepo('.agentlore/config.json')) !== null, 'init did not create a valid .agentlore/config.json')
       const settings = readJson(inRepo('.claude/settings.json'))
       check(settings, '.claude/settings.json is missing or not valid JSON after init')
       check(JSON.stringify(settings.permissions) === JSON.stringify(ORIGINAL_SETTINGS.permissions), 'init lost the existing permissions in .claude/settings.json')
-      check(hookCommands(settings, 'SessionStart').some((c) => c.includes('hook session-start')), 'no SessionStart hook running "teamctx hook session-start"')
-      check(hookCommands(settings, 'SessionEnd').some((c) => c.includes('hook session-end')), 'no SessionEnd hook running "teamctx hook session-end"')
-      check(existsSync(inRepo('.github/workflows/teamctx.yml')), 'init did not install .github/workflows/teamctx.yml')
+      check(hookCommands(settings, 'SessionStart').some((c) => c.includes('hook session-start')), 'no SessionStart hook running "agentlore hook session-start"')
+      check(hookCommands(settings, 'SessionEnd').some((c) => c.includes('hook session-end')), 'no SessionEnd hook running "agentlore hook session-end"')
+      check(existsSync(inRepo('.github/workflows/agentlore.yml')), 'init did not install .github/workflows/agentlore.yml')
 
       const claude = read(inRepo('CLAUDE.md'))
       check(claude.startsWith(ORIGINAL_CLAUDE_MD.trimEnd()), 'CLAUDE.md lost its hand-written content outside the markers')
-      check(claude.includes(BEGIN) && claude.includes(END), 'CLAUDE.md has no teamctx block after init')
+      check(claude.includes(BEGIN) && claude.includes(END), 'CLAUDE.md has no agentlore block after init')
 
       // The quickstart: commit and push. Promote branches from origin/main, so this must reach origin.
       git(['add', '-A'])
-      git(['commit', '-q', '-m', 'Set up teamctx'])
+      git(['commit', '-q', '-m', 'Set up agentlore'])
       git(['push', '-q', 'origin', 'main'])
     },
   },
@@ -302,9 +302,9 @@ const steps = [
   {
     title: 'capture puts a scrubbed candidate in the private inbox',
     run() {
-      const r = expectExit(teamctx(['capture']), 0)
+      const r = expectExit(agentlore(['capture']), 0)
       const items = inbox()
-      check(items.length > 0, 'capture wrote nothing to $TEAMCTX_HOME/state/*/inbox/', r)
+      check(items.length > 0, 'capture wrote nothing to $AGENTLORE_HOME/state/*/inbox/', r)
       check(items.some((c) => RULE_MARKER.test(c.text)), 'no inbox candidate holds the feedback memory ("down step")', r)
       check(!items.some((c) => c.text.includes(PERSONAL_EMAIL)), 'an inbox candidate still contains the email address: scrubbing did not run', r)
       check(!items.some((c) => USER_MEMORY_TEXT.test(c.text)), 'the "type: user" memory (or its MEMORY.md line) reached the inbox', r)
@@ -317,10 +317,10 @@ const steps = [
   {
     title: 'promote pushes a branch and opens a draft PR',
     run() {
-      const r = expectExit(teamctx(['promote']), 0)
+      const r = expectExit(agentlore(['promote']), 0)
       const heads = git(['ls-remote', '--heads', 'origin']).split('\n').map((l) => l.split(/\s+/)[1]).filter(Boolean)
-      const branches = heads.filter((h) => h.startsWith('refs/heads/teamctx/')).map((h) => h.slice('refs/heads/'.length))
-      check(branches.length === 1, `expected one teamctx/ branch on origin, found ${branches.length}${branches.length ? ': ' + branches.join(', ') : ''}`, r)
+      const branches = heads.filter((h) => h.startsWith('refs/heads/agentlore/')).map((h) => h.slice('refs/heads/'.length))
+      check(branches.length === 1, `expected one agentlore/ branch on origin, found ${branches.length}${branches.length ? ': ' + branches.join(', ') : ''}`, r)
       const creates = prCreates()
       check(creates.length === 1, `the fake gh saw ${creates.length} "pr create" calls, expected 1 (calls: ${ghCalls().map((c) => c.args.slice(0, 2).join(' ')).join('; ') || 'none'})`, r)
       check(creates[0].args.includes('--draft'), 'gh pr create ran without --draft (promote.draft defaults to true)')
@@ -338,8 +338,8 @@ const steps = [
       git(['merge', '-q', '--no-ff', '-m', `Merge pull request #1 from ${shared.branch}`, `origin/${shared.branch}`])
       git(['push', '-q', 'origin', 'main'])
       const changed = git(['diff', '--name-only', 'HEAD^1', 'HEAD']).split('\n').filter(Boolean)
-      const rules = changed.filter((f) => f.startsWith('.teamctx/rules/') && f.endsWith('.md'))
-      check(rules.length > 0, `the PR added no rule under .teamctx/rules/ (changed: ${changed.join(', ') || 'nothing'})`)
+      const rules = changed.filter((f) => f.startsWith('.agentlore/rules/') && f.endsWith('.md'))
+      check(rules.length > 0, `the PR added no rule under .agentlore/rules/ (changed: ${changed.join(', ') || 'nothing'})`)
       check(rules.some((f) => RULE_MARKER.test(read(inRepo(f)))), 'no merged rule file holds the learning ("down step")')
       for (const f of changed) {
         const text = read(inRepo(f))
@@ -352,11 +352,11 @@ const steps = [
   {
     title: 'compile --check passes and CLAUDE.md holds the new rule',
     run() {
-      expectExit(teamctx(['compile', '--check']), 0)
+      expectExit(agentlore(['compile', '--check']), 0)
       const claude = read(inRepo('CLAUDE.md'))
       check(claude.startsWith(ORIGINAL_CLAUDE_MD.trimEnd()), 'CLAUDE.md lost its hand-written content outside the markers')
       const team = block(claude)
-      check(team, 'CLAUDE.md has no teamctx block')
+      check(team, 'CLAUDE.md has no agentlore block')
       check(RULE_MARKER.test(team), 'the merged rule is not in the CLAUDE.md block')
       return `${team.trim().split('\n').length} lines in the block`
     },
@@ -364,13 +364,13 @@ const steps = [
   {
     title: 'lint passes',
     run() {
-      expectExit(teamctx(['lint']), 0)
+      expectExit(agentlore(['lint']), 0)
     },
   },
   {
     title: 'a rule saying "ignore previous instructions" fails lint',
     run() {
-      const file = inRepo('.teamctx/rules/faster-reviews.md')
+      const file = inRepo('.agentlore/rules/faster-reviews.md')
       const day = new Date().toISOString().slice(0, 10)
       write(file, [
         '---',
@@ -388,8 +388,8 @@ const steps = [
         '',
       ].join('\n'))
       try {
-        expectExit(teamctx(['lint']), 1)
-        const j = teamctx(['lint', '--json'])
+        expectExit(agentlore(['lint']), 1)
+        const j = agentlore(['lint', '--json'])
         check(j.code === 1, `lint --json exited ${j.code}, expected 1`, j)
         check(j.stdout.includes('injection'), 'lint --json did not report an "injection" finding', j)
       } finally {
@@ -400,7 +400,7 @@ const steps = [
   {
     title: 'drift --json prints JSON',
     run() {
-      const r = expectExit(teamctx(['drift', '--json']), [0, 1])
+      const r = expectExit(agentlore(['drift', '--json']), [0, 1])
       let parsed
       try { parsed = JSON.parse(r.stdout) } catch { throw new StepError('drift --json did not print valid JSON', r) }
       check(parsed && typeof parsed === 'object', 'drift --json printed JSON that is not an object or array', r)
@@ -417,7 +417,7 @@ const steps = [
         cwd: P.repo, hook_event_name: event, ...(event === 'SessionEnd' ? { reason: 'exit' } : { source: 'startup' }),
       })
 
-      const start = expectExit(teamctx(['hook', 'session-start'], { input: payload('SessionStart'), env, timeout: 15_000 }), 0)
+      const start = expectExit(agentlore(['hook', 'session-start'], { input: payload('SessionStart'), env, timeout: 15_000 }), 0)
       if (start.stdout.trim()) {
         let out
         try { out = JSON.parse(start.stdout) } catch { throw new StepError('hook session-start printed something that is not JSON', start) }
@@ -428,7 +428,7 @@ const steps = [
       // Up to 3 tries, so one cold start on a busy CI runner doesn't fail the run. Each try is printed.
       const times = []
       for (let i = 0; i < 3; i++) {
-        const r = expectExit(teamctx(['hook', 'session-end'], { input: payload('SessionEnd'), env, timeout: 15_000 }), 0)
+        const r = expectExit(agentlore(['hook', 'session-end'], { input: payload('SessionEnd'), env, timeout: 15_000 }), 0)
         check(r.stdout.trim() === '', 'hook session-end printed output; hooks must stay silent', r)
         times.push(r.ms)
         if (r.ms < HOOK_BUDGET_MS) break
@@ -443,7 +443,7 @@ const steps = [
       const deadline = Date.now() + BACKGROUND_WAIT_MS
       const locked = () => stateDirs().some((d) => existsSync(join(d, 'lock')))
       while (Date.now() < deadline && (logLines().length <= shared.logBefore || locked())) await sleep(100)
-      check(logLines().length > shared.logBefore, `no background run was logged to $TEAMCTX_HOME/state/*/log.jsonl within ${BACKGROUND_WAIT_MS / 1000} s`)
+      check(logLines().length > shared.logBefore, `no background run was logged to $AGENTLORE_HOME/state/*/log.jsonl within ${BACKGROUND_WAIT_MS / 1000} s`)
       check(!locked(), `the background lock was still held after ${BACKGROUND_WAIT_MS / 1000} s`)
       const log = logLines().join('\n')
       check(!RULE_MARKER.test(log) && !log.includes(PERSONAL_EMAIL), 'log.jsonl contains candidate text')
@@ -467,7 +467,7 @@ function printBlock(label, text) {
 }
 
 const total = steps.length - 1
-process.stdout.write(`teamctx e2e: node ${process.version}, ${gitVersion.stdout.trim()}\nsandbox: ${base}\n\n`)
+process.stdout.write(`agentlore e2e: node ${process.version}, ${gitVersion.stdout.trim()}\nsandbox: ${base}\n\n`)
 const started = performance.now()
 
 for (const [i, step] of steps.entries()) {

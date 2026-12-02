@@ -1,13 +1,13 @@
-# teamctx capture
+# agentlore capture
 
 `capture` collects what your coding agents learned on this machine into a private inbox. `promote` later turns
 the inbox into a draft pull request, where the team reviews it: merging approves it.
 
-After `teamctx init`, capture runs on its own in the background when a Claude Code session ends. It prints
+After `agentlore init`, capture runs on its own in the background when a Claude Code session ends. It prints
 nothing, does not block the session, and never fails your command.
 
 ```
-teamctx capture [--auto] [--source <id>] [--transcript <path>] [--json]
+agentlore capture [--auto] [--source <id>] [--transcript <path>] [--json]
 ```
 
 - No flags: runs every configured source and prints `captured N new learnings (M already in team context)`.
@@ -21,7 +21,7 @@ teamctx capture [--auto] [--source <id>] [--transcript <path>] [--json]
 | Source | Files | What becomes a candidate |
 |---|---|---|
 | `claude-memory` | `<claudeDir>/projects/<projectKey>/memory/*.md` and the bullets of `MEMORY.md` in the same folder. In a linked git worktree, the main repository's memory folder too. | Memories of type `feedback` or `project`, or without a type. The title comes from the memory's name or description; the body is the first 1 to 3 sentences, without the "Why:" backstory. When the memory states a fact and its "How to apply:" line is the instruction, that line is kept. A `MEMORY.md` bullet becomes a candidate only when it has no linked file. |
-| `claude-local` | `<root>/CLAUDE.local.md`; `<claudeDir>/CLAUDE.md` only with `capture.includeUserLevel` | Bullet items and short paragraphs outside the teamctx block |
+| `claude-local` | `<root>/CLAUDE.local.md`; `<claudeDir>/CLAUDE.md` only with `capture.includeUserLevel` | Bullet items and short paragraphs outside the agentlore block |
 | `codex` | `$CODEX_HOME/memories/**/MEMORY.md` and `memories_v2/**/MEMORY.md`; `$CODEX_HOME/AGENTS.md` only with `capture.includeUserLevel` | Bullets under "User preferences", "Reusable knowledge" and "Failures and how to do differently", only from task groups whose `cwd` is this repository or a folder in it (that folder becomes the scope) |
 | `cursor-local` | `.cursor/rules/**/*.mdc` that `git status` reports as untracked, ignored or modified | Rule bodies; the file's `globs` become the scope |
 | `transcript` | The session transcript, only with `capture.transcripts: true` and the `claude` CLI on `PATH` | At most 5 learnings that `claude -p` extracts from the last 200 user and assistant text turns |
@@ -38,7 +38,7 @@ since the last run is not parsed again, so a normal run takes a few tens of mill
 - Codex memories for other projects. Codex keeps one store for all projects, so capture reads only task groups whose
   `cwd` is inside this repository. It never reads `memory_summary.md` (it holds your user profile),
   `raw_memories.md`, `rollout_summaries/` or `skills/`.
-- Cursor rules that are already committed, and the files teamctx generates (`teamctx*.mdc`).
+- Cursor rules that are already committed, and the files agentlore generates (`agentlore*.mdc`).
 - In a transcript: tool calls, tool outputs, file contents, thinking, images, system reminders, slash-command output,
   and subagent (sidechain) turns.
 - Transcripts at all, unless you turn them on. User-level files (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`),
@@ -46,7 +46,7 @@ since the last run is not parsed again, so a normal run takes a few tens of mill
 
 ## Privacy guarantees
 
-- **Capture stays on your machine.** It writes only to `$TEAMCTX_HOME/state/<repoKey>/` (default `~/.teamctx`):
+- **Capture stays on your machine.** It writes only to `$AGENTLORE_HOME/state/<repoKey>/` (default `~/.agentlore`):
   folders mode 700, files mode 600. Nothing reaches the team until `promote` opens a pull request, and only what is
   in the inbox can be promoted.
 - **Every candidate is scrubbed** before it is stored: private keys, API tokens, JWTs, connection strings,
@@ -58,7 +58,7 @@ since the last run is not parsed again, so a normal run takes a few tens of mill
   (which contains your absolute path) shown as `<project>` and your home as `~`.
 - **Transcripts go only to your own `claude` CLI**, and only when `capture.transcripts` is true. The turns are
   scrubbed before they are sent. The nested `claude -p` runs with no tools, no hooks, no MCP servers and no saved
-  session, from a temporary folder, with `TEAMCTX_NESTED=1` so teamctx's own hooks cannot start a loop. It uses your
+  session, from a temporary folder, with `AGENTLORE_NESTED=1` so agentlore's own hooks cannot start a loop. It uses your
   Claude account, like any other session. Its answer is scrubbed and filtered like every other candidate.
 - **Duplicates are skipped.** A candidate is not added when the team already has it (same fingerprint, or a
   word-overlap similarity of 0.8 or more with a rule or decision), when it is already in your inbox, or when it was
@@ -66,7 +66,7 @@ since the last run is not parsed again, so a normal run takes a few tens of mill
 
 ## Turning sources off
 
-In `.teamctx/config.json` (shared by the team):
+In `.agentlore/config.json` (shared by the team):
 
 ```json
 {
@@ -83,7 +83,7 @@ In `.teamctx/config.json` (shared by the team):
 - `includeUserLevel: true` adds `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (off by default).
 
 To drop a single candidate before it is promoted, delete its file in
-`~/.teamctx/state/<repoKey>/inbox/`. `teamctx status` shows the inbox.
+`~/.agentlore/state/<repoKey>/inbox/`. `agentlore status` shows the inbox.
 
 ## Method and limits
 

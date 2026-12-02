@@ -1,4 +1,4 @@
-// teamctx lint [--strict] [--json]: checks every rule and decision (approved, proposed, accepted, superseded)
+// agentlore lint [--strict] [--json]: checks every rule and decision (approved, proposed, accepted, superseded)
 // for schema, size budget, secrets, prompt injection, conflicts, duplicates, expiry and stale refs.
 // Exit 1 on any error, or on any warning with --strict. See SPEC.md "Lint" and docs/lint.md.
 import { existsSync } from 'node:fs'
@@ -9,7 +9,7 @@ import { formatFindings, plural, runChecks } from '../checks/index.js'
 export async function run(args, ctx) {
   const strict = Boolean(ctx.flags?.strict) || args.includes('--strict')
   if (!existsSync(ctxDir(ctx.root))) {
-    ctx.err('teamctx lint: no .teamctx/ in this repository; run teamctx init first')
+    ctx.err('agentlore lint: no .agentlore/ in this repository; run agentlore init first')
     return 2
   }
   const { findings, rules, decisions, lines } = runChecks(ctx.root, ctx.config)
@@ -23,10 +23,10 @@ export async function run(args, ctx) {
     return failed ? 1 : 0
   }
   for (const line of formatFindings(findings)) ctx.out(line)
-  if (!findings.length) ctx.out(`teamctx lint: ok (${counted})`)
+  if (!findings.length) ctx.out(`agentlore lint: ok (${counted})`)
   else {
     const note = !errors && strict ? '; warnings fail with --strict' : ''
-    ctx.out(`teamctx lint: ${plural(errors, 'error')}, ${plural(warnings, 'warning')} (${counted})${note}`)
+    ctx.out(`agentlore lint: ${plural(errors, 'error')}, ${plural(warnings, 'warning')} (${counted})${note}`)
   }
   return failed ? 1 : 0
 }

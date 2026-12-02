@@ -1,4 +1,4 @@
-// teamctx status: inbox size, last capture and promote, the open PR, hook installation, and the last background run.
+// agentlore status: inbox size, last capture and promote, the open PR, hook installation, and the last background run.
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { hasConfig } from '../config.js'
@@ -7,7 +7,7 @@ import { stateDir, tildify } from '../paths.js'
 import { readJson } from '../util.js'
 
 /**
- * Where the teamctx Claude Code hooks are configured for this repo.
+ * Where the agentlore Claude Code hooks are configured for this repo.
  * @param {string} root
  * @returns {{ sessionStart: string[], sessionEnd: string[] }} settings files (relative) that contain each hook
  */
@@ -18,7 +18,7 @@ export function claudeHooks(root) {
     if (!hooks || typeof hooks !== 'object') continue
     /** @param {string} event @param {string} sub */
     const has = (event, sub) => (Array.isArray(hooks[event]) ? hooks[event] : []).some((/** @type {any} */ m) =>
-      (Array.isArray(m?.hooks) ? m.hooks : []).some((/** @type {any} */ h) => typeof h?.command === 'string' && h.command.includes('teamctx') && h.command.includes(sub)))
+      (Array.isArray(m?.hooks) ? m.hooks : []).some((/** @type {any} */ h) => typeof h?.command === 'string' && h.command.includes('agentlore') && h.command.includes(sub)))
     if (has('SessionStart', 'session-start')) found.sessionStart.push(rel)
     if (has('SessionEnd', 'session-end')) found.sessionEnd.push(rel)
   }
@@ -30,7 +30,7 @@ async function postCommitInstalled(root) {
   try {
     const git = await import('../git.js')
     const file = join(git.commonDir(root), 'hooks', 'post-commit')
-    return existsSync(file) && readFileSync(file, 'utf8').includes('# teamctx:post-commit')
+    return existsSync(file) && readFileSync(file, 'utf8').includes('# agentlore:post-commit')
   } catch { return false }
 }
 
@@ -74,7 +74,7 @@ export async function run(args, ctx) {
   if (ctx.json) { ctx.emit(result); return 0 }
 
   const out = ctx.out
-  if (!result.initialized) out('teamctx: not set up in this repo; run `npx teamctx init`')
+  if (!result.initialized) out('agentlore: not set up in this repo; run `npx agentlore init`')
   const auto = !result.autoPromote ? 'auto-promote is off (promote.auto: false)'
     : result.nextAutoPromote ? `next auto-promote after ${when(result.nextAutoPromote)}` : 'auto-promote at the next session end'
   out(`inbox: ${inbox} learning${inbox === 1 ? '' : 's'} waiting; ${auto}`)

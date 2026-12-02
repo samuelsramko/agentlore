@@ -11,9 +11,9 @@
     "auto": true,
     "minIntervalHours": 24,
     "base": "main",
-    "branchPrefix": "teamctx/",
+    "branchPrefix": "agentlore/",
     "draft": true,
-    "labels": ["teamctx"]
+    "labels": ["agentlore"]
   },
   "prune": { "expireDays": 180 },
   "hooks": { "gitPostCommit": false }

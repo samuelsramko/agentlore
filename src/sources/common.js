@@ -196,7 +196,7 @@ export function isImperative(s) {
 
 /**
  * Splits markdown into learning texts: bullet items (with their nested bullets) and short paragraphs.
- * Skips the teamctx block, front matter, headings, code fences, tables and HTML comments.
+ * Skips the agentlore block, front matter, headings, code fences, tables and HTML comments.
  * @param {string} md @returns {string[]}
  */
 export function extractItems(md) {

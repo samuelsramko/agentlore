@@ -8,15 +8,15 @@ import { loadConfig } from '../src/config.js'
 import { scrub } from '../src/scrub.js'
 
 function repo() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'teamctx-compile-')))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agentlore-compile-')))
   mkdirSync(join(root, '.git'))
-  mkdirSync(join(root, '.teamctx', 'rules'), { recursive: true })
-  mkdirSync(join(root, '.teamctx', 'decisions'), { recursive: true })
-  writeFileSync(join(root, '.teamctx', 'rules', 'use-pnpm.md'), '---\nid: use-pnpm\ntitle: Use pnpm, not npm\nstatus: approved\nscope: ["**"]\n---\nThe lockfile is pnpm-lock.yaml.\n')
-  writeFileSync(join(root, '.teamctx', 'rules', 'money.md'), '---\nid: money\ntitle: Amounts are integers in minor units\nscope: ["src/payments/**"]\n---\nNever use floats for money.\n')
-  writeFileSync(join(root, '.teamctx', 'rules', 'draft.md'), '---\nid: draft\ntitle: Not yet\nstatus: proposed\n---\nx\n')
-  writeFileSync(join(root, '.teamctx', 'rules', 'old.md'), '---\nid: old\ntitle: Expired rule\nexpires: 2000-01-01\n---\nx\n')
-  writeFileSync(join(root, '.teamctx', 'decisions', '0001-ledger.md'), '---\nid: "0001"\ntitle: Payments go through the ledger\nstatus: accepted\n---\n## Context\nx\n## Decision\nAll balance writes go through services/ledger. More text.\n## Consequences\ny\n')
+  mkdirSync(join(root, '.agentlore', 'rules'), { recursive: true })
+  mkdirSync(join(root, '.agentlore', 'decisions'), { recursive: true })
+  writeFileSync(join(root, '.agentlore', 'rules', 'use-pnpm.md'), '---\nid: use-pnpm\ntitle: Use pnpm, not npm\nstatus: approved\nscope: ["**"]\n---\nThe lockfile is pnpm-lock.yaml.\n')
+  writeFileSync(join(root, '.agentlore', 'rules', 'money.md'), '---\nid: money\ntitle: Amounts are integers in minor units\nscope: ["src/payments/**"]\n---\nNever use floats for money.\n')
+  writeFileSync(join(root, '.agentlore', 'rules', 'draft.md'), '---\nid: draft\ntitle: Not yet\nstatus: proposed\n---\nx\n')
+  writeFileSync(join(root, '.agentlore', 'rules', 'old.md'), '---\nid: old\ntitle: Expired rule\nexpires: 2000-01-01\n---\nx\n')
+  writeFileSync(join(root, '.agentlore', 'decisions', '0001-ledger.md'), '---\nid: "0001"\ntitle: Payments go through the ledger\nstatus: accepted\n---\n## Context\nx\n## Decision\nAll balance writes go through services/ledger. More text.\n## Consequences\ny\n')
   return root
 }
 
@@ -44,14 +44,14 @@ test('compile preserves content outside markers and is idempotent; --check detec
   assert.ok(claude.includes(BEGIN) && claude.includes(END))
   assert.match(extractBlock(claude), /Use pnpm/)
   assert.ok(existsSync(join(root, 'AGENTS.md')))
-  assert.ok(existsSync(join(root, '.cursor', 'rules', 'teamctx.mdc')))
-  assert.ok(existsSync(join(root, '.cursor', 'rules', 'teamctx-src-payments.mdc')))
-  assert.match(readFileSync(join(root, '.cursor', 'rules', 'teamctx-src-payments.mdc'), 'utf8'), /globs: src\/payments\/\*\*/)
+  assert.ok(existsSync(join(root, '.cursor', 'rules', 'agentlore.mdc')))
+  assert.ok(existsSync(join(root, '.cursor', 'rules', 'agentlore-src-payments.mdc')))
+  assert.match(readFileSync(join(root, '.cursor', 'rules', 'agentlore-src-payments.mdc'), 'utf8'), /globs: src\/payments\/\*\*/)
   assert.ok(existsSync(join(root, '.github', 'copilot-instructions.md')))
-  assert.ok(existsSync(join(root, '.windsurf', 'rules', 'teamctx.md')))
+  assert.ok(existsSync(join(root, '.windsurf', 'rules', 'agentlore.md')))
   const second = compile(root, cfg)
   assert.deepEqual(second.written, [])
-  writeFileSync(join(root, '.teamctx', 'rules', 'new.md'), '---\nid: new\ntitle: Run tests before pushing\n---\n')
+  writeFileSync(join(root, '.agentlore', 'rules', 'new.md'), '---\nid: new\ntitle: Run tests before pushing\n---\n')
   const check = compile(root, cfg, { check: true })
   assert.ok(check.outOfDate.includes('CLAUDE.md'))
   assert.deepEqual(check.written, [])
@@ -65,9 +65,9 @@ test('stale scoped cursor files are removed', () => {
   const root = repo()
   const cfg = { ...loadConfig(root), targets: ['cursor'] }
   compile(root, cfg)
-  writeFileSync(join(root, '.teamctx', 'rules', 'money.md'), '---\nid: money\ntitle: Amounts are integers\nstatus: proposed\n---\n')
+  writeFileSync(join(root, '.agentlore', 'rules', 'money.md'), '---\nid: money\ntitle: Amounts are integers\nstatus: proposed\n---\n')
   compile(root, cfg)
-  assert.equal(existsSync(join(root, '.cursor', 'rules', 'teamctx-src-payments.mdc')), false)
+  assert.equal(existsSync(join(root, '.cursor', 'rules', 'agentlore-src-payments.mdc')), false)
 })
 
 test('over-budget block warns', () => {
@@ -84,7 +84,7 @@ test('scrub removes secrets, emails and home paths', () => {
 })
 
 test('scrub leaves long identifiers alone but catches random tokens', () => {
-  for (const ok of ['use-the-shared-payments-ledger-service-for-writes', 'TEAMCTX_PROMOTE_MIN_INTERVAL_HOURS_DEFAULT', 'createPaymentLedgerEntryWithIdempotencyKey', 'feature_flag_new_checkout_flow_2026_rollout']) {
+  for (const ok of ['use-the-shared-payments-ledger-service-for-writes', 'AGENTLORE_PROMOTE_MIN_INTERVAL_HOURS_DEFAULT', 'createPaymentLedgerEntryWithIdempotencyKey', 'feature_flag_new_checkout_flow_2026_rollout']) {
     assert.equal(scrub(`Call ${ok} first.`).redactions, 0, ok)
   }
   assert.ok(scrub('key Zq8Lk2PwX9vNm4TrB7cYh3JsD6fGa1Ue0').redactions >= 1)

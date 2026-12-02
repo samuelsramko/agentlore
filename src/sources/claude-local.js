@@ -1,5 +1,5 @@
 // Source "claude-local": <root>/CLAUDE.local.md, plus <claudeDir>/CLAUDE.md when capture.includeUserLevel is true.
-// Bullet items and short paragraphs become candidates; the teamctx block itself is skipped.
+// Bullet items and short paragraphs become candidates; the agentlore block itself is skipped.
 import { join } from 'node:path'
 import { claudeDir } from '../paths.js'
 import { displayPath, extractItems, readSource, splitLearning } from './common.js'

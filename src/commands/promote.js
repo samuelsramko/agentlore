@@ -1,4 +1,4 @@
-// teamctx promote: turns inbox candidates into a branch and a draft PR without touching the user's checkout. See SPEC.md "Promote".
+// agentlore promote: turns inbox candidates into a branch and a draft PR without touching the user's checkout. See SPEC.md "Promote".
 // The branch/worktree/PR machinery lives in src/git.js (withTempWorktree), shared with `prune --pr`.
 import { join, relative } from 'node:path'
 import { parseArgs } from '../cli.js'
@@ -24,7 +24,7 @@ import { fingerprint, nowIso, similarity, slugify, today, writeFileAtomic } from
 const SIMILAR = 0.8
 /** Default for `promote.maxPerPr`: a PR stays reviewable. */
 export const MAX_PER_PR = 15
-const LEARNING_PATHS = ['.teamctx/rules', '.teamctx/decisions']
+const LEARNING_PATHS = ['.agentlore/rules', '.agentlore/decisions']
 const ERROR_BACKOFF_MS = 60 * 60_000
 
 /** @param {any} s */
@@ -125,7 +125,7 @@ export function applyCandidates(dir, candidates, fallbackAuthor, opts = {}) {
     if (kind === 'decision') {
       const id = String(nextNumber++).padStart(4, '0')
       const data = { id, title, status: 'proposed', date: today(), scope: scopeOf(c), authors: [author] }
-      const from = [tool, source].filter(Boolean).join(' ') || 'teamctx'
+      const from = [tool, source].filter(Boolean).join(' ') || 'agentlore'
       const text = `## Context\nCaptured from a coding agent session (${from}). Add the background before accepting.\n\n` +
         `## Decision\n${body}\n\n## Consequences\nTo be filled in before accepting.\n`
       const file = join(decisionsDir(dir), `${id}-${slugify(title)}.md`)
@@ -140,7 +140,7 @@ export function applyCandidates(dir, candidates, fallbackAuthor, opts = {}) {
     takenIds.add(id)
     const data = {
       id, title, status: 'approved', scope: scopeOf(c), created: today(), updated: today(),
-      seen: 1, authors: [author], origin: [tool, source].filter(Boolean).join(' ') || 'teamctx',
+      seen: 1, authors: [author], origin: [tool, source].filter(Boolean).join(' ') || 'agentlore',
     }
     const file = join(rulesDir(dir), `${id}.md`)
     if (write) writeRule(dir, data, body)
@@ -170,22 +170,22 @@ export function itemsTable(items) {
   return ['| Change | Item | Origin tool | Source |', '|---|---|---|---|', ...rows].join('\n')
 }
 
-const WAITING = /<!-- teamctx:waiting -->[\s\S]*?<!-- \/teamctx:waiting -->/
+const WAITING = /<!-- agentlore:waiting -->[\s\S]*?<!-- \/agentlore:waiting -->/
 
 /** The PR body line about learnings left in the inbox (between markers, so a later run can update it). @param {number} waiting @param {number} max @param {string} author */
 export function waitingLine(waiting, max, author) {
   const text = waiting > 0
     ? `**${waiting} more ${waiting === 1 ? 'learning is' : 'learnings are'} waiting** in ${author}'s inbox. ` +
-      `A teamctx PR holds at most ${max} (\`promote.maxPerPr\`); the rest come in the next PR once this one is merged or closed.`
+      `A agentlore PR holds at most ${max} (\`promote.maxPerPr\`); the rest come in the next PR once this one is merged or closed.`
     : `Nothing else is waiting in ${author}'s inbox.`
-  return `<!-- teamctx:waiting -->${text}<!-- /teamctx:waiting -->`
+  return `<!-- agentlore:waiting -->${text}<!-- /agentlore:waiting -->`
 }
 
 /** @param {Item[]} items @param {string} author @param {any} cfg @param {number} [waiting] */
 export function prBody(items, author, cfg, waiting = 0) {
   const hours = Number(cfg?.minIntervalHours ?? 24)
   return [
-    `teamctx found ${learnings(items.filter((i) => i.action !== 'known').length)} in ${author}'s coding agent sessions.`,
+    `agentlore found ${learnings(items.filter((i) => i.action !== 'known').length)} in ${author}'s coding agent sessions.`,
     '',
     itemsTable(items),
     '',
@@ -197,9 +197,9 @@ export function prBody(items, author, cfg, waiting = 0) {
     '- Decisions arrive as `proposed`; set `status: accepted` to make agents follow them.',
     '- Every item was scrubbed for secrets, emails and home paths before it left the machine.',
     '',
-    `<sub>While this PR is open, teamctx adds ${author}'s new learnings to it instead of opening another one ` +
+    `<sub>While this PR is open, agentlore adds ${author}'s new learnings to it instead of opening another one ` +
       `(automatically after Claude Code sessions, at most once every ${hours} h). ` +
-      'To turn auto-promote off, set `"promote": { "auto": false }` in `.teamctx/config.json`; `npx teamctx promote` still works by hand.</sub>',
+      'To turn auto-promote off, set `"promote": { "auto": false }` in `.agentlore/config.json`; `npx agentlore promote` still works by hand.</sub>',
   ].join('\n')
 }
 
@@ -263,7 +263,7 @@ export async function promote(root, config, opts = {}) {
 
   const author = git.userName(root) || oneLine(candidates[0].author) || 'unknown'
   const slug = slugify(author, 30)
-  const prefix = String(cfg.branchPrefix ?? 'teamctx/')
+  const prefix = String(cfg.branchPrefix ?? 'agentlore/')
   const remote = git.originUrl(root)
   const hasGh = Boolean(remote && git.hasGh())
   res.author = author
@@ -296,7 +296,7 @@ export async function promote(root, config, opts = {}) {
   if (prepared.error) return fail(prepared.error)
   res.base = prepared.base
   if (prepared.open) {
-    // One open teamctx PR per author, holding at most maxPerPr learnings: a full PR gets nothing more.
+    // One open agentlore PR per author, holding at most maxPerPr learnings: a full PR gets nothing more.
     res.inPr = git.countChanged(root, `refs/remotes/origin/${prepared.base}`, prepared.start, LEARNING_PATHS)
     if (res.inPr >= maxPerPr) {
       if (auto) saveState(root, /** @type {any} */ ({ ...loadState(root), prFullAt: nowIso() }))
@@ -318,17 +318,17 @@ export async function promote(root, config, opts = {}) {
     res.items = [...items, ...applyCandidates(dir, known, author, { write: false })]
     const changed = items.filter((i) => i.action !== 'known').length
     if (!changed) return null
-    const message = `teamctx: ${learnings(changed)} from ${author}`
+    const message = `agentlore: ${learnings(changed)} from ${author}`
     if (!info.open) return { message, title: message, body: prBody(items, author, { ...cfg, maxPerPr }, res.waiting) }
     const full = res.waiting ? `\n\n${res.waiting} more waiting in the inbox: this PR is full (\`promote.maxPerPr\` = ${maxPerPr}).` : ''
     return {
       message,
       title: (w, base) => {
         res.inPr = git.countChanged(w, `refs/remotes/origin/${base}`, 'HEAD', LEARNING_PATHS) || res.inPr + changed
-        return `teamctx: ${learnings(res.inPr)} from ${author}`
+        return `agentlore: ${learnings(res.inPr)} from ${author}`
       },
       body: '',
-      comment: `teamctx added ${learnings(changed)}:\n\n${itemsTable(items)}${full}\n\nMerge = approve. Edit or delete files in this PR to change them.`,
+      comment: `agentlore added ${learnings(changed)}:\n\n${itemsTable(items)}${full}\n\nMerge = approve. Edit or delete files in this PR to change them.`,
       updateBody: (body) => body.replace(WAITING, waitingLine(res.waiting, maxPerPr, author)),
     }
   }, { prepared, sign: !auto, draft: cfg.draft !== false, labels: asList(cfg.labels).filter(Boolean), gh: hasGh })
@@ -352,29 +352,29 @@ function report(r, out, err) {
   }
   const waiting = () => { if (r.waiting) out(`  ${r.waiting} more stay in your inbox (at most ${r.maxPerPr} per PR, promote.maxPerPr)`) }
   switch (r.status) {
-    case 'nothing': out('teamctx: nothing to promote'); break
-    case 'skipped': out(`teamctx: skipped (${r.reason})`); break
-    case 'known': out(`teamctx: all ${r.items.length} learnings are already team rules; inbox cleared`); break
+    case 'nothing': out('agentlore: nothing to promote'); break
+    case 'skipped': out(`agentlore: skipped (${r.reason})`); break
+    case 'known': out(`agentlore: all ${r.items.length} learnings are already team rules; inbox cleared`); break
     case 'full':
-      out(`teamctx: your open PR already holds ${r.inPr} of ${r.maxPerPr} learnings: ${r.prUrl}`)
+      out(`agentlore: your open PR already holds ${r.inPr} of ${r.maxPerPr} learnings: ${r.prUrl}`)
       out(`  ${learnings(r.waiting)} wait in your inbox until it is merged or closed`)
       break
     case 'dry-run':
-      out(`teamctx: would promote ${learnings(n)} from ${r.author} ${r.reused ? `to the open PR ${r.prUrl}` : `on a new branch ${r.branch}`} (base ${r.base})`)
+      out(`agentlore: would promote ${learnings(n)} from ${r.author} ${r.reused ? `to the open PR ${r.prUrl}` : `on a new branch ${r.branch}`} (base ${r.base})`)
       list()
       waiting()
       if (r.reason) out(`  ${r.reason}`)
       out('  dry run: nothing was written')
       break
-    case 'created': out(`teamctx: opened a draft PR with ${learnings(n)}: ${r.prUrl}`); list(); waiting(); break
-    case 'updated': out(`teamctx: added ${learnings(n)} to ${r.prUrl}`); list(); waiting(); break
+    case 'created': out(`agentlore: opened a draft PR with ${learnings(n)}: ${r.prUrl}`); list(); waiting(); break
+    case 'updated': out(`agentlore: added ${learnings(n)} to ${r.prUrl}`); list(); waiting(); break
     case 'pushed':
-      out(`teamctx: pushed ${learnings(n)} to the branch ${r.branch}`)
+      out(`agentlore: pushed ${learnings(n)} to the branch ${r.branch}`)
       out(r.compareUrl ? `  open a PR: ${r.compareUrl}` : '  open a PR for it on your git host')
       if (r.error) out(`  (${r.error})`)
       break
-    case 'local': out(`teamctx: no origin remote; committed ${learnings(n)} to the local branch ${r.branch}`); break
-    case 'error': err(`teamctx promote: ${r.error}`); break
+    case 'local': out(`agentlore: no origin remote; committed ${learnings(n)} to the local branch ${r.branch}`); break
+    case 'error': err(`agentlore promote: ${r.error}`); break
   }
 }
 
@@ -383,12 +383,12 @@ export async function run(args, ctx) {
   const flags = { ...(ctx.flags || {}), ...parseArgs(args).flags }
   const auto = Boolean(flags.auto)
   const dryRun = Boolean(flags['dry-run'])
-  if (!ctx.root) { if (!auto) ctx.err('teamctx: not inside a git repository'); return auto ? 0 : 2 }
+  if (!ctx.root) { if (!auto) ctx.err('agentlore: not inside a git repository'); return auto ? 0 : 2 }
   let locked = false
   if (!dryRun) {
     locked = acquireLock(ctx.root)
     if (!locked) {
-      if (!auto) ctx.err('teamctx: a background teamctx run is in progress; try again in a minute')
+      if (!auto) ctx.err('agentlore: a background agentlore run is in progress; try again in a minute')
       return auto ? 0 : 2
     }
   }

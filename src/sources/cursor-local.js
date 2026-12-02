@@ -1,5 +1,5 @@
 // Source "cursor-local": .cursor/rules/**/*.mdc files that git reports as untracked, ignored or modified, i.e. rules
-// that exist only on this machine. Files teamctx generates (teamctx*.mdc) are skipped.
+// that exist only on this machine. Files agentlore generates (agentlore*.mdc) are skipped.
 import { existsSync, readdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { parse } from '../frontmatter.js'
@@ -11,7 +11,7 @@ export const id = 'cursor-local'
 const RULES = '.cursor/rules'
 
 /** @param {string} rel */
-const wanted = (rel) => rel.startsWith(RULES + '/') && rel.endsWith('.mdc') && !basename(rel).startsWith('teamctx')
+const wanted = (rel) => rel.startsWith(RULES + '/') && rel.endsWith('.mdc') && !basename(rel).startsWith('agentlore')
 
 /**
  * Repo-relative .mdc paths under .cursor/rules that are untracked, ignored or changed (not deleted).
@@ -54,7 +54,7 @@ function walk(dir, rel, depth = 0) {
   return out
 }
 
-/** Cursor `globs` (comma-separated string or list) as a teamctx scope. @param {any} data @returns {string[]} */
+/** Cursor `globs` (comma-separated string or list) as a agentlore scope. @param {any} data @returns {string[]} */
 export function mdcScope(data) {
   if (data.alwaysApply === true) return ['**']
   const raw = Array.isArray(data.globs) ? data.globs : typeof data.globs === 'string' ? data.globs.split(',') : []

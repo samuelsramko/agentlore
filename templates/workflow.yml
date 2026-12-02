@@ -1,18 +1,18 @@
-# Installed by teamctx init. Checks the team context on pull requests and
-# opens or updates one review issue a week. Running teamctx init again only
-# moves the teamctx@<version> pins forward; your other edits stay.
-name: teamctx
+# Installed by agentlore init. Checks the team context on pull requests and
+# opens or updates one review issue a week. Running agentlore init again only
+# moves the agentlore@<version> pins forward; your other edits stay.
+name: agentlore
 
 on:
   pull_request:
     paths:
-      - '.teamctx/**'
+      - '.agentlore/**'
       - 'CLAUDE.md'
       - 'AGENTS.md'
-      - '.cursor/rules/teamctx*.mdc'
+      - '.cursor/rules/agentlore*.mdc'
       - '.github/copilot-instructions.md'
-      - '.windsurf/rules/teamctx.md'
-      - '.github/workflows/teamctx.yml'
+      - '.windsurf/rules/agentlore.md'
+      - '.github/workflows/agentlore.yml'
   schedule:
     - cron: '23 6 * * 1'
   workflow_dispatch:
@@ -33,8 +33,8 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: npx -y teamctx@{{version}} lint
-      - run: npx -y teamctx@{{version}} compile --check
+      - run: npx -y agentlore@{{version}} lint
+      - run: npx -y agentlore@{{version}} compile --check
 
   review:
     if: github.event_name != 'pull_request'
@@ -51,6 +51,6 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: npx -y teamctx@{{version}} prune --issue
+      - run: npx -y agentlore@{{version}} prune --issue
         env:
           GH_TOKEN: ${{ github.token }}

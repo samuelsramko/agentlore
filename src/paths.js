@@ -15,16 +15,16 @@ export function findRoot(cwd) {
 }
 
 /** @param {string} root */
-export const ctxDir = (root) => join(root, '.teamctx')
+export const ctxDir = (root) => join(root, '.agentlore')
 /** @param {string} root */
-export const rulesDir = (root) => join(root, '.teamctx', 'rules')
+export const rulesDir = (root) => join(root, '.agentlore', 'rules')
 /** @param {string} root */
-export const decisionsDir = (root) => join(root, '.teamctx', 'decisions')
+export const decisionsDir = (root) => join(root, '.agentlore', 'decisions')
 /** @param {string} root */
-export const configFile = (root) => join(root, '.teamctx', 'config.json')
+export const configFile = (root) => join(root, '.agentlore', 'config.json')
 
 export const home = () => process.env.HOME || homedir()
-export const teamctxHome = () => process.env.TEAMCTX_HOME || join(home(), '.teamctx')
+export const agentloreHome = () => process.env.AGENTLORE_HOME || join(home(), '.agentlore')
 
 /** @type {Map<string, string>} */
 const keyCache = new Map()
@@ -43,13 +43,13 @@ export function repoKey(root) {
 /** @type {Map<string, string>} */
 const dirCache = new Map()
 
-/** Private per-repo state dir, created with mode 700. Cached per process and $TEAMCTX_HOME. @param {string} root */
+/** Private per-repo state dir, created with mode 700. Cached per process and $AGENTLORE_HOME. @param {string} root */
 export function stateDir(root) {
-  const cacheKey = `${teamctxHome()}\0${root}`
+  const cacheKey = `${agentloreHome()}\0${root}`
   const hit = dirCache.get(cacheKey)
   if (hit) return hit
-  const dir = join(teamctxHome(), 'state', repoKey(root))
-  ensurePrivateDir(join(teamctxHome(), 'state'))
+  const dir = join(agentloreHome(), 'state', repoKey(root))
+  ensurePrivateDir(join(agentloreHome(), 'state'))
   ensurePrivateDir(dir)
   dirCache.set(cacheKey, dir)
   return dir

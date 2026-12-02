@@ -1,4 +1,4 @@
-// Capture and its sources. Every fixture is synthetic; HOME, TEAMCTX_HOME, CLAUDE_CONFIG_DIR and CODEX_HOME point
+// Capture and its sources. Every fixture is synthetic; HOME, AGENTLORE_HOME, CLAUDE_CONFIG_DIR and CODEX_HOME point
 // at temp dirs so nothing reads the real home directory.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -20,18 +20,18 @@ import * as transcript from '../src/sources/transcript.js'
 import { cleanInline, extractItems, jaccard, looksPersonal, repoRoots, splitLearning, titleInfo, wordSet } from '../src/sources/common.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const BIN = join(HERE, '..', 'bin', 'teamctx.js')
-const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'teamctx-capture-')))
+const BIN = join(HERE, '..', 'bin', 'agentlore.js')
+const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'agentlore-capture-')))
 const ENV = {
   HOME: join(TMP, 'home'),
-  TEAMCTX_HOME: join(TMP, 'teamctx'),
+  AGENTLORE_HOME: join(TMP, 'agentlore'),
   CLAUDE_CONFIG_DIR: join(TMP, 'claude'),
   CODEX_HOME: join(TMP, 'codex'),
   XDG_CONFIG_HOME: join(TMP, 'xdg'),
   GIT_CONFIG_NOSYSTEM: '1',
 }
 for (const [k, v] of Object.entries(ENV)) { process.env[k] = v; if (k !== 'GIT_CONFIG_NOSYSTEM') mkdirSync(v, { recursive: true }) }
-delete process.env.TEAMCTX_NESTED
+delete process.env.AGENTLORE_NESTED
 
 // Built at runtime so no secret-shaped literal sits in the repo.
 const FAKE_KEY = ['sk', 'ant', 'test0000'].join('-') + 'Ab3x'.repeat(6)
@@ -120,9 +120,9 @@ test('titles, sentences and items', () => {
     '- Testing:',
     '  - use vitest',
     '  - never hit the network',
-    '<!-- teamctx:begin -->',
+    '<!-- agentlore:begin -->',
     '- Team rule that must not be captured again.',
-    '<!-- teamctx:end -->',
+    '<!-- agentlore:end -->',
     '```sh',
     '- not a bullet, inside a fence',
     '```',
@@ -227,9 +227,9 @@ test('capture: scrubs a key and an email, drops mostly-redacted and personal can
 test('capture: dedupes against team rules (fingerprint and similarity), decisions and the inbox; classifies decisions', async () => {
   const root = repo()
   memoryFixture(root)
-  write(join(root, '.teamctx', 'rules', 'use-pnpm.md'),
+  write(join(root, '.agentlore', 'rules', 'use-pnpm.md'),
     '---\nid: use-pnpm\ntitle: Use pnpm for every install, never npm\nstatus: approved\nscope: ["**"]\n---\nUse pnpm for every install and script. The lockfile is pnpm-lock.yaml.\n')
-  write(join(root, '.teamctx', 'rules', 'migrations.md'),
+  write(join(root, '.agentlore', 'rules', 'migrations.md'),
     '---\nid: migrations\ntitle: Keep database migrations idempotent\nstatus: approved\n---\nRerunning any migration must be a no-op.\n')
   const r = await capture(root, cfg(root))
   assert.equal(r.duplicates, 2)
@@ -281,7 +281,7 @@ test('capture: --source limits the run, and a source error does not stop the oth
 
 test('claude-local: CLAUDE.local.md always; user-level CLAUDE.md only with includeUserLevel', async () => {
   const root = repo()
-  write(join(root, 'CLAUDE.local.md'), '# Mine\n- Run the API on port 4000 locally, never 3000.\n<!-- teamctx:begin -->\n- A team rule.\n<!-- teamctx:end -->\n')
+  write(join(root, 'CLAUDE.local.md'), '# Mine\n- Run the API on port 4000 locally, never 3000.\n<!-- agentlore:begin -->\n- A team rule.\n<!-- agentlore:end -->\n')
   write(join(process.env.CLAUDE_CONFIG_DIR, 'CLAUDE.md'), '- Prefer small commits with one change each.\n')
   const off = await claudeLocal.collect(root, cfg(root), { sourceHashes: {} })
   assert.deepEqual(off.candidates.map((c) => c.title), ['Run the API on port 4000 locally, never 3000'])
@@ -347,7 +347,7 @@ test('codex: a missing Codex home is skipped quietly', async () => {
 
 // ------------------------------------------------------------------------------------------------ cursor-local
 
-test('cursor-local: only untracked, ignored or modified rule files, never teamctx*.mdc', async () => {
+test('cursor-local: only untracked, ignored or modified rule files, never agentlore*.mdc', async () => {
   const root = repo({ git: true })
   const rules = join(root, '.cursor', 'rules')
   write(join(rules, 'tracked.mdc'), '---\ndescription: Committed rule\nalwaysApply: true\n---\n- Committed rules are already shared with the team.\n')
@@ -358,8 +358,8 @@ test('cursor-local: only untracked, ignored or modified rule files, never teamct
   appendFileSync(join(rules, 'changed.mdc'), '- Wrap every handler in the error boundary helper.\n')
   write(join(rules, 'api.mdc'), '---\ndescription: API rules\nglobs: src/api/**, test/api/**\nalwaysApply: false\n---\nValidate every request body with the shared zod schemas.\n')
   write(join(rules, 'private-notes.mdc'), '---\nalwaysApply: true\n---\n- Run the seed script after resetting the local database.\n')
-  write(join(rules, 'teamctx.mdc'), '---\nalwaysApply: true\n---\n- Generated team rule should be ignored.\n')
-  write(join(rules, 'teamctx-src-api.mdc'), '---\nalwaysApply: false\n---\n- Generated scoped rule should be ignored.\n')
+  write(join(rules, 'agentlore.mdc'), '---\nalwaysApply: true\n---\n- Generated team rule should be ignored.\n')
+  write(join(rules, 'agentlore-src-api.mdc'), '---\nalwaysApply: false\n---\n- Generated scoped rule should be ignored.\n')
   assert.deepEqual(cursorLocal.localRuleFiles(root), ['.cursor/rules/api.mdc', '.cursor/rules/changed.mdc', '.cursor/rules/private-notes.mdc'])
   const r = await cursorLocal.collect(root, cfg(root), { sourceHashes: {} })
   const titles = r.candidates.map((c) => c.title)
@@ -383,7 +383,7 @@ const fs = require('node:fs')
 let input = ''
 process.stdin.on('data', (d) => { input += d })
 process.stdin.on('end', () => {
-  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.slice(2), nested: process.env.TEAMCTX_NESTED, cwd: process.cwd(), input }) + '\\n')
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.slice(2), nested: process.env.AGENTLORE_NESTED, cwd: process.cwd(), input }) + '\\n')
   process.stdout.write(${JSON.stringify(JSON.stringify(result))})
 })
 `)

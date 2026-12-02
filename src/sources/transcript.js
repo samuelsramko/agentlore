@@ -3,7 +3,7 @@
 //
 // Only the last ~200 user/assistant text turns are sent; tool calls, tool outputs, thinking, images, meta and
 // sidechain (subagent) entries are dropped, and every turn is scrubbed first. The nested `claude -p` runs with no
-// tools, no hooks, no MCP servers, no session file, from a neutral directory, and with TEAMCTX_NESTED=1.
+// tools, no hooks, no MCP servers, no session file, from a neutral directory, and with AGENTLORE_NESTED=1.
 import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -151,7 +151,7 @@ export async function collect(root, config, state, opts = {}) {
   /** @type {Record<string,string>} */
   const hashes = {}
   if (!config?.capture?.transcripts) return { candidates, hashes, skipped: 'capture.transcripts is off' }
-  if (process.env.TEAMCTX_NESTED) return { candidates, hashes, skipped: 'nested run' }
+  if (process.env.AGENTLORE_NESTED) return { candidates, hashes, skipped: 'nested run' }
   const file = opts.transcript ? resolve(opts.transcript) : opts.auto ? '' : latestTranscript(root)
   if (!file) return { candidates, hashes, skipped: 'no transcript' }
   const claude = which('claude')
@@ -170,7 +170,7 @@ export async function collect(root, config, state, opts = {}) {
   const r = run(claude, [
     '-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence',
     '--settings', '{"disableAllHooks":true}',
-  ], { cwd: tmpdir(), input, timeout: TIMEOUT_MS, env: { TEAMCTX_NESTED: '1' } })
+  ], { cwd: tmpdir(), input, timeout: TIMEOUT_MS, env: { AGENTLORE_NESTED: '1' } })
   if (r.code !== 0) return { candidates, hashes, files: 1, unchanged: 0, skipped: `claude exited with ${r.code}` }
 
   const origin = { tool: 'claude-code', source: 'transcript', file: displayPath(file) }

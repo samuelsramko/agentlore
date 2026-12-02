@@ -1,5 +1,5 @@
-// teamctx drift [--json]: what the local agent actually loads versus the team's context. Reports generated files
-// out of date with .teamctx/, local instruction files that contradict a team rule, local learnings not yet shared,
+// agentlore drift [--json]: what the local agent actually loads versus the team's context. Reports generated files
+// out of date with .agentlore/, local instruction files that contradict a team rule, local learnings not yet shared,
 // and team rules that are expired or stale. See SPEC.md "Drift" and docs/drift.md.
 //
 // conflictsForSession(root, config) is the fast path for the SessionStart hook: no git, no compile, no state
@@ -41,7 +41,7 @@ function list(dir) {
 
 /**
  * Blanks every line an agent would not read as an instruction (front matter, code fences, headings, HTML
- * comments, a teamctx block, links to memory files), keeping line numbers intact.
+ * comments, a agentlore block, links to memory files), keeping line numbers intact.
  * @param {string} text @param {{ keepDescription?: boolean }} [opts]
  */
 export function proseOnly(text, opts = {}) {
@@ -74,7 +74,7 @@ export function proseOnly(text, opts = {}) {
 }
 
 /**
- * Local instruction files the developer's agents load that are not owned by teamctx.
+ * Local instruction files the developer's agents load that are not owned by agentlore.
  * @param {string} root
  * @returns {LocalSource[]}
  */
@@ -91,7 +91,7 @@ export function localSources(root) {
 
   const cursorDir = join(root, '.cursor', 'rules')
   for (const f of list(cursorDir)) {
-    if (!/\.mdc?$/.test(f) || /^teamctx(?:-.*)?\.mdc$/.test(f) || f === 'teamctx.md') continue
+    if (!/\.mdc?$/.test(f) || /^agentlore(?:-.*)?\.mdc$/.test(f) || f === 'agentlore.md') continue
     const text = readSmall(join(cursorDir, f))
     if (!text || text.includes(NOTE)) continue
     out.push({ label: `.cursor/rules/${f}`, kind: 'cursor-local', text: proseOnly(text) })
@@ -187,7 +187,7 @@ export function drift(root, config, opts = {}) {
 /** @param {string[]} args @param {any} ctx @returns {Promise<number>} */
 export async function run(args, ctx) {
   if (!existsSync(ctxDir(ctx.root))) {
-    ctx.err('teamctx drift: no .teamctx/ in this repository; run teamctx init first')
+    ctx.err('agentlore drift: no .agentlore/ in this repository; run agentlore init first')
     return 2
   }
   const r = drift(ctx.root, ctx.config)
@@ -200,12 +200,12 @@ export async function run(args, ctx) {
   if (r.stale.length) parts.push(plural(r.stale.length, 'stale ref'))
   if (r.inbox.pending) parts.push(plural(r.inbox.pending, 'unshared learning'))
   if (!parts.length) {
-    ctx.out(`teamctx drift: in sync (${plural(r.sources.length, 'local source')} checked)`)
+    ctx.out(`agentlore drift: in sync (${plural(r.sources.length, 'local source')} checked)`)
     return 0
   }
-  ctx.out(`teamctx drift: ${parts.join(', ')}`)
+  ctx.out(`agentlore drift: ${parts.join(', ')}`)
   const row = (/** @type {string} */ k, /** @type {string} */ v) => ctx.out(`${k.padEnd(11)}  ${v}`)
-  if (r.outOfDate.length) row('out of date', `${r.outOfDate.join(', ')}: run teamctx compile`)
+  if (r.outOfDate.length) row('out of date', `${r.outOfDate.join(', ')}: run agentlore compile`)
   for (const c of r.conflicts.slice(0, 10)) row('conflict', `${c.source}:${c.line} "${c.excerpt}" vs team rule ${c.rule}`)
   if (r.conflicts.length > 10) row('conflict', `and ${r.conflicts.length - 10} more (--json for all)`)
   if (r.inbox.pending) row('inbox', `${plural(r.inbox.pending, 'local learning')} not shared yet; the next promote opens a PR`)

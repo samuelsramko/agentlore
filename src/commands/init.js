@@ -1,4 +1,4 @@
-// teamctx init: sets up .teamctx/, the Claude Code hooks and the CI workflow, then compiles. See SPEC.md "Init".
+// agentlore init: sets up .agentlore/, the Claude Code hooks and the CI workflow, then compiles. See SPEC.md "Init".
 import { existsSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { version } from '../cli.js'
@@ -9,41 +9,41 @@ import { configFile } from '../paths.js'
 import { scrub } from '../scrub.js'
 import { fingerprint, readJson, run as exec, similarity, today, writeFileAtomic } from '../util.js'
 
-const USAGE = `Usage: teamctx init [--targets claude,agents,...] [--import] [--no-hooks] [--no-ci]
+const USAGE = `Usage: agentlore init [--targets claude,agents,...] [--import] [--no-hooks] [--no-ci]
 
-Sets up teamctx in this repo: .teamctx/, the Claude Code hooks in
+Sets up agentlore in this repo: .agentlore/, the Claude Code hooks in
 .claude/settings.json and the CI workflow, then compiles. Safe to run again.
   --targets   instruction files to write: ${TARGETS.join(', ')}
   --import    turn the bullet lines of CLAUDE.md and AGENTS.md into rules
   --no-hooks  leave .claude/settings.json alone
-  --no-ci     leave .github/workflows/teamctx.yml alone`
+  --no-ci     leave .github/workflows/agentlore.yml alone`
 
-const FLAGS = new Set(['json', 'quiet', 'cwd', 'help', 'version', 'targets', 'import', 'no-hooks', 'no-ci'])
+const FLAGS = new Set(['json', 'quiet', 'cwd', 'help', 'version', 'targets', 'import', 'no-hooks', 'no-ci', 'ci'])
 const SETTINGS = '.claude/settings.json'
-const WORKFLOW = '.github/workflows/teamctx.yml'
+const WORKFLOW = '.github/workflows/agentlore.yml'
 const TEMPLATE = new URL('../../templates/workflow.yml', import.meta.url)
 const HOOK_EVENTS = [['SessionStart', 'session-start'], ['SessionEnd', 'session-end']]
-/** Our own hook entries: "teamctx hook", with an optional version pin or a .js path. */
-const OWN_HOOK = /\bteamctx(?:@\S+|\.js)?\s+hook\b/
-const PIN = /\bteamctx@(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)/g
+/** Our own hook entries: "agentlore hook", with an optional version pin or a .js path. */
+const OWN_HOOK = /\bagentlore(?:@\S+|\.js)?\s+hook\b/
+const PIN = /\bagentlore@(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)/g
 const INVALID = Symbol('invalid')
 
-const README = `# .teamctx
+const README = `# .agentlore
 
-Team rules and decisions for coding agents, kept by teamctx (https://www.npmjs.com/package/teamctx).
+Team rules and decisions for coding agents, kept by agentlore (https://www.npmjs.com/package/agentlore).
 
 - \`rules/<id>.md\`: one rule per file. Only \`status: approved\` rules are compiled.
 - \`decisions/<NNNN>-<slug>.md\`: decision records. Only \`status: accepted\` ones are compiled.
 - \`config.json\`: settings. Keys left out use the defaults.
 
-Each developer's coding agent learns things as it works. teamctx scrubs those
+Each developer's coding agent learns things as it works. agentlore scrubs those
 learnings on the developer's machine and opens a draft pull request that adds
-or updates files here. Merging the pull request approves them. teamctx then
+or updates files here. Merging the pull request approves them. agentlore then
 writes the merged rules into CLAUDE.md, AGENTS.md and the other instruction
-files, inside the block between the teamctx markers.
+files, inside the block between the agentlore markers.
 
 To change or remove a rule, edit or delete its file here in a pull request.
-Don't edit the generated block: \`npx teamctx compile\` rewrites it, and CI
+Don't edit the generated block: \`npx agentlore compile\` rewrites it, and CI
 checks that it is up to date.
 `
 
@@ -58,8 +58,8 @@ function newer(a, b) {
   return false
 }
 
-/** Moves every teamctx@x.y.z pin forward to ver (never backward). @param {string} text @param {string} ver */
-const bumpPins = (text, ver) => text.replace(PIN, (m, v) => (newer(ver, v) ? `teamctx@${ver}` : m))
+/** Moves every agentlore@x.y.z pin forward to ver (never backward). @param {string} text @param {string} ver */
+const bumpPins = (text, ver) => text.replace(PIN, (m, v) => (newer(ver, v) ? `agentlore@${ver}` : m))
 
 /** SPEC "Init": CLAUDE.md or .claude/ -> claude; AGENTS.md -> agents; ...; none -> claude, agents. @param {string} root */
 function detectTargets(root) {
@@ -73,7 +73,7 @@ function detectTargets(root) {
   return t.length ? t : [...DEFAULTS.targets]
 }
 
-/** The branch teamctx PRs should target: origin's HEAD, else a local main/master, else the unborn branch. @param {string} root */
+/** The branch agentlore PRs should target: origin's HEAD, else a local main/master, else the unborn branch. @param {string} root */
 function defaultBranch(root) {
   const git = (/** @type {string[]} */ args) => exec('git', args, { cwd: root, timeout: 5000 })
   const head = git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])
@@ -84,7 +84,7 @@ function defaultBranch(root) {
 }
 
 /**
- * Adds the teamctx SessionStart/SessionEnd hooks, or moves their version pins forward. Everything else is kept.
+ * Adds the agentlore SessionStart/SessionEnd hooks, or moves their version pins forward. Everything else is kept.
  * @param {Record<string, any>} settings @param {string} ver @returns {boolean} changed
  */
 function mergeHooks(settings, ver) {
@@ -98,7 +98,7 @@ function mergeHooks(settings, ver) {
     const own = groups.flatMap((g) => (isObject(g) && Array.isArray(g.hooks) ? g.hooks : []))
       .filter((h) => isObject(h) && typeof h.command === 'string' && OWN_HOOK.test(h.command))
     if (!own.length) {
-      groups.push({ hooks: [{ type: 'command', command: `npx -y teamctx@${ver} hook ${sub}`, timeout: 15 }] })
+      groups.push({ hooks: [{ type: 'command', command: `npx -y agentlore@${ver} hook ${sub}`, timeout: 15 }] })
       changed = true
     }
     for (const h of own) {
@@ -135,7 +135,7 @@ function planWorkflow(root, ver) {
   return bumpPins(readFileSync(file, 'utf8'), ver)
 }
 
-/** Top-level bullet lines outside the teamctx block and code fences, with wrapped lines joined. @param {string} text */
+/** Top-level bullet lines outside the agentlore block and code fences, with wrapped lines joined. @param {string} text */
 export function bulletLines(text) {
   let src = String(text).replace(/\r\n/g, '\n')
   const s = src.indexOf(BEGIN)
@@ -204,8 +204,8 @@ function importRules(root, onWrite) {
   return result
 }
 
-/** Collapses everything under .teamctx/ into one entry. @param {string[]} paths */
-const summarize = (paths) => [...new Set(paths.map((p) => (p.startsWith('.teamctx') ? '.teamctx/' : p)))]
+/** Collapses everything under .agentlore/ into one entry. @param {string[]} paths */
+const summarize = (paths) => [...new Set(paths.map((p) => (p.startsWith('.agentlore') ? '.agentlore/' : p)))]
 
 /** @param {string[]} args @param {any} ctx @returns {Promise<number>} */
 export async function run(args, ctx) {
@@ -217,7 +217,7 @@ export async function run(args, ctx) {
   const targetsArg = flags.targets === true ? rest.shift() : flags.targets
   const badFlag = Object.keys(flags).find((k) => !FLAGS.has(k))
   /** @param {string} msg */
-  const usage = (msg) => { ctx.err(`teamctx init: ${msg}\n\n${USAGE}`); ctx.emit({ error: msg }); return 2 }
+  const usage = (msg) => { ctx.err(`agentlore init: ${msg}\n\n${USAGE}`); ctx.emit({ error: msg }); return 2 }
   if (badFlag) return usage(`unknown flag --${badFlag}`)
   if (rest.length) return usage(`unknown argument "${rest[0]}"`)
   if (flags.targets === true && targetsArg === undefined) return usage('--targets needs a list, e.g. --targets claude,agents')
@@ -232,14 +232,14 @@ export async function run(args, ctx) {
 
   const root = ctx.root
   /** @param {string} msg */
-  const fail = (msg) => { ctx.err(`teamctx: ${msg}`); ctx.emit({ error: msg }); return 2 }
-  if (!root) return fail('not inside a git repository; run teamctx init from your repo (git init first if it is new)')
+  const fail = (msg) => { ctx.err(`agentlore: ${msg}`); ctx.emit({ error: msg }); return 2 }
+  if (!root) return fail('not inside a git repository; run agentlore init from your repo (git init first if it is new)')
   const ver = version()
 
   // Read and check everything first, so a broken file stops init before anything is written.
   const cfgPath = configFile(root)
   const existingCfg = existsSync(cfgPath) ? readJson(cfgPath, INVALID) : null
-  if (existingCfg === INVALID || (existingCfg !== null && !isObject(existingCfg))) return fail('.teamctx/config.json is not valid JSON; fix it and run again')
+  if (existingCfg === INVALID || (existingCfg !== null && !isObject(existingCfg))) return fail('.agentlore/config.json is not valid JSON; fix it and run again')
   /** @type {string|null} */
   let settingsText = null
   if (!flags['no-hooks']) {
@@ -273,25 +273,29 @@ export async function run(args, ctx) {
     record(rel, cur === null)
   }
 
-  if (cfgText !== null) put('.teamctx/config.json', cfgText)
-  for (const dir of ['rules', 'decisions']) if (!existsSync(join(root, '.teamctx', dir))) put(`.teamctx/${dir}/.gitkeep`, '')
-  if (!existsSync(join(root, '.teamctx', 'README.md'))) put('.teamctx/README.md', README)
+  if (cfgText !== null) put('.agentlore/config.json', cfgText)
+  for (const dir of ['rules', 'decisions']) if (!existsSync(join(root, '.agentlore', dir))) put(`.agentlore/${dir}/.gitkeep`, '')
+  if (!existsSync(join(root, '.agentlore', 'README.md'))) put('.agentlore/README.md', README)
   const imported = flags.import ? importRules(root, (rel) => record(rel, true)) : null
   if (settingsText !== null) put(SETTINGS, settingsText)
-  if (!flags['no-ci']) put(WORKFLOW, planWorkflow(root, ver))
+  // The workflow is GitHub Actions: skip it when origin lives elsewhere (GitLab, Bitbucket...), unless --ci forces it.
+  const origin = exec('git', ['config', '--get', 'remote.origin.url'], { cwd: root, timeout: 5000 }).stdout.trim()
+  const onGitHub = !origin || /github\.com[:/]/i.test(origin)
+  if (!flags['no-ci'] && (onGitHub || flags.ci)) put(WORKFLOW, planWorkflow(root, ver))
+  else if (!flags['no-ci'] && !existsSync(join(root, WORKFLOW))) ctx.err('agentlore: origin is not on GitHub, so the CI workflow was skipped (use --ci to add it anyway)')
 
   const config = loadConfig(root)
   const plan = compile(root, config, { check: true })
   const existed = new Set(plan.outOfDate.filter((rel) => existsSync(join(root, rel))))
   const result = compile(root, config)
   for (const rel of result.written) record(rel, !existed.has(rel))
-  for (const w of result.warnings) ctx.err(`teamctx: ${w}`)
+  for (const w of result.warnings) ctx.err(`agentlore: ${w}`)
   if (!flags['no-hooks'] && exec('git', ['check-ignore', '-q', SETTINGS], { cwd: root, timeout: 5000 }).code === 0) {
-    ctx.err(`teamctx: ${SETTINGS} is git-ignored, so teammates won't get the hooks; un-ignore it to share them`)
+    ctx.err(`agentlore: ${SETTINGS} is git-ignored, so teammates won't get the hooks; un-ignore it to share them`)
   }
 
   ctx.emit({ root, version: ver, fresh, targets: config.targets, created, updated, imported, compile: result })
-  const label = `teamctx: ${fresh ? 'set up' : changed.length ? 'updated' : 'already set up'} for ${config.targets.join(', ')}`
+  const label = `agentlore: ${fresh ? 'set up' : changed.length ? 'updated' : 'already set up'} for ${config.targets.join(', ')}`
   if (!changed.length) { ctx.out(`${label}; nothing to change`); return 0 }
   ctx.out(label)
   ctx.out(`wrote ${summarize(changed).join(', ')}`)

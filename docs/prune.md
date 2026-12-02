@@ -1,4 +1,4 @@
-# teamctx prune
+# agentlore prune
 
 Keeps the shared context small and current. Every rule costs context in every session, and a rule about code
 that no longer exists teaches agents the wrong thing.
@@ -6,10 +6,10 @@ that no longer exists teaches agents the wrong thing.
 ## Usage
 
 ```
-teamctx prune [--json]                  report only
-teamctx prune --write --in-place        delete expired and duplicate rules here, then recompile
-teamctx prune --write --pr | --pr       the same on a branch with a pull request; your checkout is not touched
-teamctx prune --issue                   open or update the weekly review issue (CI)
+agentlore prune [--json]                  report only
+agentlore prune --write --in-place        delete expired and duplicate rules here, then recompile
+agentlore prune --write --pr | --pr       the same on a branch with a pull request; your checkout is not touched
+agentlore prune --issue                   open or update the weekly review issue (CI)
 ```
 
 Report mode changes nothing and exits 0 whether or not there is something to prune, so the weekly CI job only
@@ -44,7 +44,7 @@ Deletes the expired and duplicate rule files, recompiles every target, and print
 ```
 deleted     old-flag (expired)
 deleted     pnpm-installs (duplicate of use-pnpm)
-teamctx prune: deleted 2 rules; recompiled CLAUDE.md, AGENTS.md
+agentlore prune: deleted 2 rules; recompiled CLAUDE.md, AGENTS.md
 ```
 
 Review the diff, commit it and open a pull request; merging it is the approval.
@@ -53,8 +53,8 @@ Review the diff, commit it and open a pull request; merging it is the approval.
 
 `--pr` (and `--write` without `--in-place`) makes the same deletions on a branch and opens a pull request, through
 the machinery promote uses (`withTempWorktree` in `src/git.js`): fetch `origin/<base>`, delete the expired and
-duplicate rules in a temporary worktree under the state dir, recompile, commit, push `teamctx/prune-<YYYYMMDD-HHmm>`
-and run `gh pr create --draft --label teamctx`. The rules are judged on `origin/<base>`, not on your checkout,
+duplicate rules in a temporary worktree under the state dir, recompile, commit, push `agentlore/prune-<YYYYMMDD-HHmm>`
+and run `gh pr create --draft --label agentlore`. The rules are judged on `origin/<base>`, not on your checkout,
 which is never touched. The PR body lists the ids, reasons and paths, never rule text.
 
 An open prune PR of yours is reused: new deletions are added to its branch, and a run with nothing new reports
@@ -63,8 +63,8 @@ commit goes to a local branch. `--pr` and `--in-place` together are a usage erro
 
 ## --issue
 
-For the weekly CI job (`mode: review`). Finds an open issue titled exactly "teamctx: weekly context review" with
-`gh issue list --search "teamctx: weekly context review in:title" --state open`, then updates its body with
+For the weekly CI job (`mode: review`). Finds an open issue titled exactly "agentlore: weekly context review" with
+`gh issue list --search "agentlore: weekly context review in:title" --state open`, then updates its body with
 `gh issue edit <n> --body-file -`, or creates it with `gh issue create`. When there is nothing to report and no
 issue is open, it creates nothing. The body lists ids, paths and dates only, never rule text.
 

@@ -17,9 +17,10 @@ export const DEFAULTS = Object.freeze({
     auto: true,
     minIntervalHours: 24,
     base: 'main',
-    branchPrefix: 'teamctx/',
+    branchPrefix: 'agentlore/',
     draft: true,
-    labels: ['teamctx'],
+    labels: ['agentlore'],
+    maxPerPr: 15,
   },
   prune: { expireDays: 180 },
   hooks: { gitPostCommit: false },
@@ -33,7 +34,7 @@ function merge(a, b) {
   return out
 }
 
-/** Loads .teamctx/config.json over the defaults. @param {string} root */
+/** Loads .agentlore/config.json over the defaults. @param {string} root */
 export function loadConfig(root) {
   const file = root ? readJson(configFile(root), null) : null
   const cfg = merge(structuredClone(DEFAULTS), file || {})

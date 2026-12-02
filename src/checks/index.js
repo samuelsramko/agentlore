@@ -1,4 +1,4 @@
-// Loads .teamctx/ for the checks and runs all of them. Used by lint, drift and prune.
+// Loads .agentlore/ for the checks and runs all of them. Used by lint, drift and prune.
 import { readFileSync } from 'node:fs'
 import { renderBlock } from '../compile.js'
 import { parse } from '../frontmatter.js'
@@ -75,7 +75,7 @@ export function sortFindings(findings) {
 }
 
 /**
- * One line per finding with aligned columns: "error  injection  .teamctx/rules/x.md  message".
+ * One line per finding with aligned columns: "error  injection  .agentlore/rules/x.md  message".
  * @param {import('./schema.js').Finding[]} findings
  * @returns {string[]}
  */

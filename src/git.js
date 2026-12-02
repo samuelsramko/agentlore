@@ -1,4 +1,4 @@
-// Helpers over `git` and `gh` for promote, prune, hooks and status, plus the shared "change .teamctx/ on a branch and
+// Helpers over `git` and `gh` for promote, prune, hooks and status, plus the shared "change .agentlore/ on a branch and
 // open a PR" machinery (withTempWorktree). Every function returns a value or an exit code; nothing throws for
 // expected failures, and nothing here touches the user's working tree, index or current branch.
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
@@ -12,7 +12,7 @@ import { run, which } from './util.js'
 /** Never prompt for credentials, never download LFS objects into a temporary worktree. */
 const ENV = { GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', GIT_OPTIONAL_LOCKS: '0' }
 
-/** `-c core.hooksPath=<nowhere>`: the user's git hooks (husky, lefthook, our own post-commit) never run for teamctx's commits. */
+/** `-c core.hooksPath=<nowhere>`: the user's git hooks (husky, lefthook, our own post-commit) never run for agentlore's commits. */
 export const NO_HOOKS = ['-c', `core.hooksPath=${devNull}`]
 
 /**
@@ -78,8 +78,8 @@ export function worktreeRemove(root, dir) {
 /** `-c` options for commits: hooks off, a fallback identity, and (unattended) no signing prompts. @param {string} cwd @param {boolean} [sign] */
 function commitOptions(cwd, sign = true) {
   const opts = [...NO_HOOKS]
-  if (!configValue(cwd, 'user.name')) opts.push('-c', 'user.name=teamctx')
-  if (!configValue(cwd, 'user.email')) opts.push('-c', 'user.email=teamctx@localhost')
+  if (!configValue(cwd, 'user.name')) opts.push('-c', 'user.name=agentlore')
+  if (!configValue(cwd, 'user.email')) opts.push('-c', 'user.email=agentlore@localhost')
   if (!sign) opts.push('-c', 'commit.gpgsign=false')
   return opts
 }
@@ -222,7 +222,7 @@ function prForBranch(root, branch) {
  * @returns {{ url: string, error: string }}
  */
 export function createPr(root, o) {
-  for (const l of o.labels) gh(['label', 'create', l, '--color', '5319e7', '--description', 'Shared agent context from teamctx', '--force'], root)
+  for (const l of o.labels) gh(['label', 'create', l, '--color', '5319e7', '--description', 'Shared agent context from agentlore', '--force'], root)
   const core = ['pr', 'create', '--head', o.branch, '--base', o.base, '--title', o.title, '--body', o.body]
   const draft = o.draft ? ['--draft'] : []
   const attempts = [[...core, ...draft, ...o.labels.flatMap((l) => ['--label', l])]]
@@ -279,7 +279,7 @@ export function openOrUpdatePr(root, o) {
 
 /** Files compile generates: safe to take from base and regenerate when a merge conflicts on them. @param {string} path */
 export const isGenerated = (path) =>
-  /^(CLAUDE\.md|AGENTS\.md|\.github\/copilot-instructions\.md|\.cursor\/rules\/teamctx[^/]*\.mdc|\.windsurf\/rules\/teamctx\.md)$/.test(path)
+  /^(CLAUDE\.md|AGENTS\.md|\.github\/copilot-instructions\.md|\.cursor\/rules\/agentlore[^/]*\.mdc|\.windsurf\/rules\/agentlore\.md)$/.test(path)
 
 /** A worktree older than this is a leftover from a run that died (background runs stop after 9 minutes). */
 const STALE_WORKTREE_MS = 15 * 60_000
@@ -316,7 +316,7 @@ export function fetchBase(root, config, open = null) {
  */
 
 /**
- * Changes `.teamctx/` on a branch and opens or updates a PR, without touching the user's checkout:
+ * Changes `.agentlore/` on a branch and opens or updates a PR, without touching the user's checkout:
  * fetch the base, add a detached worktree under the state dir (at the open PR's branch merged with base, or at base),
  * run `fn(wt)`, compile, commit, push to `branchName` (or the open PR's branch), then `openOrUpdatePr`.
  * `fn` returns the commit message and PR texts, or null to stop without committing. Without an origin remote the
@@ -333,8 +333,8 @@ export async function withTempWorktree(root, config, branchName, fn, opts = {}) 
   if (prepared.error) return { ...res, error: prepared.error }
   const { remote, base, start, open } = prepared
   res.base = base
-  if (!fileExistsAt(root, start, '.teamctx/config.json')) {
-    return { ...res, error: `teamctx is not set up on ${remote ? 'origin/' : ''}${base} yet: commit .teamctx/ and push it first` }
+  if (!fileExistsAt(root, start, '.agentlore/config.json')) {
+    return { ...res, error: `agentlore is not set up on ${remote ? 'origin/' : ''}${base} yet: commit .agentlore/ and push it first` }
   }
   const sign = opts.sign !== false
   const sdir = stateDir(root)
@@ -348,13 +348,13 @@ export async function withTempWorktree(root, config, branchName, fn, opts = {}) 
   try {
     const added = worktreeAdd(root, wt, start)
     if (added.code !== 0) return { ...res, error: `git worktree add failed: ${firstLine(added.stderr)}` }
-    // An open PR is first brought up to date with base, so another merged teamctx PR does not leave its generated
+    // An open PR is first brought up to date with base, so another merged agentlore PR does not leave its generated
     // blocks conflicting; any conflict outside generated files is left for the reviewer.
-    if (open) mergeInto(wt, `refs/remotes/origin/${base}`, isGenerated, `teamctx: merge ${base}`, { sign })
+    if (open) mergeInto(wt, `refs/remotes/origin/${base}`, isGenerated, `agentlore: merge ${base}`, { sign })
     const change = await fn(wt, { base, open, remote })
     if (!change) return { ...res, status: 'none' }
     const compiled = compile(wt, loadConfig(wt))
-    const c = commit(wt, ['.teamctx', ...compiled.written], change.message, { sign })
+    const c = commit(wt, ['.agentlore', ...compiled.written], change.message, { sign })
     if (c.code === 1) return { ...res, status: 'none' }
     if (c.code !== 0) return { ...res, error: `git commit failed: ${firstLine(c.stderr)}` }
     if (!remote) {

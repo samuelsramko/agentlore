@@ -1,4 +1,4 @@
-// Private per-repo inbox and state under $TEAMCTX_HOME/state/<repoKey>/. See SPEC.md "Local state".
+// Private per-repo inbox and state under $AGENTLORE_HOME/state/<repoKey>/. See SPEC.md "Local state".
 import { existsSync, readdirSync, rmSync, readFileSync, writeFileSync, appendFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir } from './paths.js'

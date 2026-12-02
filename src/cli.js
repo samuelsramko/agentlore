@@ -2,20 +2,22 @@ import { readFileSync } from 'node:fs'
 import { loadConfig } from './config.js'
 import { findRoot } from './paths.js'
 
-export const COMMANDS = ['init', 'compile', 'capture', 'promote', 'drift', 'lint', 'prune', 'status', 'hook', 'background']
+export const COMMANDS = ['init', 'compile', 'capture', 'promote', 'drift', 'lint', 'prune', 'status', 'pause', 'resume', 'uninstall', 'hook', 'background']
 
-const HELP = `teamctx: team memory for coding agents
+const HELP = `agentlore: team memory for coding agents
 
-Usage: teamctx <command> [flags]
+Usage: agentlore <command> [flags]
 
-  init                 set up .teamctx/, hooks and CI in this repo (run once)
+  init                 set up .agentlore/, hooks and CI in this repo (run once)
   compile [--check]    write the team block into CLAUDE.md, AGENTS.md, Cursor, Copilot, Windsurf
   capture              collect local learnings into your private inbox
   promote [--dry-run]  open a draft PR with your learnings (merge = approve)
   drift                what your agent runs with vs the team's context
   lint [--strict]      check rules: schema, size, secrets, prompt injection, conflicts
   prune [--write]      find expired, stale and duplicate rules
-  status               inbox, last run, open teamctx PRs
+  status               inbox, last run, open agentlore PRs
+  pause | resume       stop or restart the background capture for you in this repo
+  uninstall            remove hooks, CI and generated blocks (rules stay; --purge removes them)
 
 Flags: --json, --quiet, --cwd <dir>, --help, --version
 After init, hooks run capture and promote in the background. You don't need to run anything.`
@@ -51,7 +53,7 @@ export async function main(argv) {
   const command = positional[0]
   if (flags.version) { process.stdout.write(version() + '\n'); return 0 }
   if (!command || flags.help && !command || command === 'help') { process.stdout.write(HELP + '\n'); return command ? 0 : (flags.help ? 0 : 2) }
-  if (!COMMANDS.includes(command)) { process.stderr.write(`teamctx: unknown command "${command}"\n\n${HELP}\n`); return 2 }
+  if (!COMMANDS.includes(command)) { process.stderr.write(`agentlore: unknown command "${command}"\n\n${HELP}\n`); return 2 }
 
   const cwd = flags.cwd ? String(flags.cwd) : process.cwd()
   const root = findRoot(cwd)
@@ -65,13 +67,13 @@ export async function main(argv) {
     /** @param {any} obj */ emit: (obj) => { if (json) process.stdout.write(JSON.stringify(obj, null, 2) + '\n') },
   }
   const isHook = command === 'hook' || command === 'background'
-  if (!root && !isHook && command !== 'init') { ctx.err('teamctx: not inside a git repository'); return 2 }
+  if (!root && !isHook && command !== 'init') { ctx.err('agentlore: not inside a git repository'); return 2 }
   try {
     const mod = await import(`./commands/${command}.js`)
     return await mod.run(positional.slice(1), ctx)
   } catch (e) {
     if (isHook) return 0 // hooks never fail the user's session
-    ctx.err(`teamctx ${command}: ${e instanceof Error ? e.message : String(e)}`)
+    ctx.err(`agentlore ${command}: ${e instanceof Error ? e.message : String(e)}`)
     return 2
   }
 }

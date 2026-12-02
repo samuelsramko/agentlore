@@ -1,21 +1,21 @@
-name: teamctx
+name: agentlore
 description: Check a team's shared agent rules on pull requests (lint, compile --check) and review them on a schedule (prune --issue).
-author: teamctx
+author: agentlore
 branding:
   icon: users
   color: blue
 
 inputs:
   mode:
-    description: "check: run `teamctx lint`, then `teamctx compile --check` (for pull requests). review: run `teamctx prune --issue` (for a weekly schedule; needs `issues: write`)."
+    description: "check: run `agentlore lint`, then `agentlore compile --check` (for pull requests). review: run `agentlore prune --issue` (for a weekly schedule; needs `issues: write`)."
     required: false
     default: check
   node-version:
-    description: Node.js version used to run teamctx (18 or later).
+    description: Node.js version used to run agentlore (18 or later).
     required: false
     default: "20"
   working-directory:
-    description: Directory inside the repository to run teamctx in.
+    description: Directory inside the repository to run agentlore in.
     required: false
     default: "."
 
@@ -25,11 +25,11 @@ runs:
     - name: Check the mode input
       shell: bash
       env:
-        TEAMCTX_MODE: ${{ inputs.mode }}
+        AGENTLORE_MODE: ${{ inputs.mode }}
       run: |
-        case "$TEAMCTX_MODE" in
+        case "$AGENTLORE_MODE" in
           check|review) ;;
-          *) echo "::error title=teamctx::unknown mode '$TEAMCTX_MODE'; use check or review"; exit 2 ;;
+          *) echo "::error title=agentlore::unknown mode '$AGENTLORE_MODE'; use check or review"; exit 2 ;;
         esac
 
     - name: Set up Node.js
@@ -37,23 +37,23 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
 
-    - name: teamctx lint
+    - name: agentlore lint
       if: inputs.mode == 'check'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: node "$GITHUB_ACTION_PATH/../bin/teamctx.js" lint
+      run: node "$GITHUB_ACTION_PATH/../bin/agentlore.js" lint
 
     # Runs even when lint failed, so one CI run reports both problems.
-    - name: teamctx compile --check
+    - name: agentlore compile --check
       if: ${{ !cancelled() && inputs.mode == 'check' }}
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: node "$GITHUB_ACTION_PATH/../bin/teamctx.js" compile --check
+      run: node "$GITHUB_ACTION_PATH/../bin/agentlore.js" compile --check
 
-    - name: teamctx prune --issue
+    - name: agentlore prune --issue
       if: inputs.mode == 'review'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
         GH_TOKEN: ${{ github.token }}
-      run: node "$GITHUB_ACTION_PATH/../bin/teamctx.js" prune --issue
+      run: node "$GITHUB_ACTION_PATH/../bin/agentlore.js" prune --issue

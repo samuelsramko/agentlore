@@ -1,6 +1,6 @@
-# teamctx lint
+# agentlore lint
 
-Checks every file in `.teamctx/rules/` and `.teamctx/decisions/`, whatever its status. Proposed rules and
+Checks every file in `.agentlore/rules/` and `.agentlore/decisions/`, whatever its status. Proposed rules and
 decisions are linted too, because the pull request that adds them is where a bad rule should be stopped. Shared
 rules are loaded into every developer's agent in every session, so a secret, an injected instruction or a
 contradiction in one file reaches the whole team.
@@ -8,15 +8,15 @@ contradiction in one file reaches the whole team.
 ## Usage
 
 ```
-teamctx lint [--strict] [--json]
+agentlore lint [--strict] [--json]
 ```
 
 - One line per finding, errors first: `severity  check  file  message`.
-- A summary line: `teamctx lint: 2 errors, 1 warning (14 rules, 3 decisions, 61/200 lines)`.
-- Exit 0 when there are no errors, 1 on any error, 1 on any warning with `--strict`, 2 when there is no `.teamctx/`.
+- A summary line: `agentlore lint: 2 errors, 1 warning (14 rules, 3 decisions, 61/200 lines)`.
+- Exit 0 when there are no errors, 1 on any error, 1 on any warning with `--strict`, 2 when there is no `.agentlore/`.
 - `--json` prints `{ ok, strict, errors, warnings, rules, decisions, lines, findings: [{ id, severity, file, message }] }`.
 
-The CI action runs `lint` on every pull request that touches `.teamctx/` or a generated file.
+The CI action runs `lint` on every pull request that touches `.agentlore/` or a generated file.
 
 ## Checks
 
@@ -54,9 +54,9 @@ is compiled.
 The block compiled into `CLAUDE.md`, `AGENTS.md` and the other targets must fit in `budget.maxLines` (default
 200). Every line costs context in every session for every developer.
 
-Fix: run `teamctx prune`, merge overlapping rules, give rules that apply to part of the repo a `scope` (scoped
+Fix: run `agentlore prune`, merge overlapping rules, give rules that apply to part of the repo a `scope` (scoped
 rules still count, but Cursor loads them only for matching files), or raise `budget.maxLines` in
-`.teamctx/config.json` if the team agrees.
+`.agentlore/config.json` if the team agrees.
 
 ### secrets
 
@@ -132,7 +132,7 @@ and "Use npm ci in CI" share only npm and do not. Rules whose scopes cannot over
 `src/graphics/**`) are not compared.
 
 The message shows both clauses and their cue words, so a reviewer can see why in one line:
-`may contradict .teamctx/rules/use-pnpm.md on npm: here "Use npm for installs" (use), there "not npm" (not)`.
+`may contradict .agentlore/rules/use-pnpm.md on npm: here "Use npm for installs" (use), there "not npm" (not)`.
 
 Fix: decide which rule wins and edit or delete the other, narrow one of them with `scope`, or state the exception
 in one rule ("Use pnpm, except in the legacy/ folder, which still uses npm"). It is a warning: if the pair is
@@ -146,14 +146,14 @@ more, the same measure capture and promote use. Expired rules are left to `expir
 `created`.
 
 Fix: merge the two into the kept file (add the other's authors, raise `seen`) and delete the other, or run
-`teamctx prune --write --in-place`.
+`agentlore prune --write --in-place`.
 
 ### expired
 
 A rule whose `expires` date is before today. It no longer compiles, so agents no longer see it, but the file
 still looks like an active rule to people.
 
-Fix: renew `expires` if the rule still holds, or delete the file (`teamctx prune --write --in-place` deletes
+Fix: renew `expires` if the rule still holds, or delete the file (`agentlore prune --write --in-place` deletes
 every expired rule).
 
 ### stale-ref

@@ -1,4 +1,4 @@
-// teamctx background (internal): what the session-end and post-commit hooks start, detached.
+// agentlore background (internal): what the session-end and post-commit hooks start, detached.
 // Takes the lock, runs capture --auto, then promote --auto, appends one line to log.jsonl and releases the lock.
 // Every error ends up in the log; nothing is printed and the exit code is always 0.
 import { setPriority } from 'node:os'
@@ -18,10 +18,11 @@ const inboxSize = (root) => { try { return listCandidates(root).length } catch {
 
 /** @param {string[]} args @param {any} ctx @returns {Promise<number>} */
 export async function run(args, ctx) {
-  if (process.env.TEAMCTX_NESTED) return 0 // inside a nested `claude -p` from capture: never start another run
+  if (process.env.AGENTLORE_NESTED) return 0 // inside a nested `claude -p` from capture: never start another run
   const flags = { ...(ctx.flags || {}), ...parseArgs(args).flags }
   const root = ctx.root
   if (!root) return 0
+  try { if ((await import('./resume.js')).isPaused(root)) return 0 } catch {}
   const event = typeof flags.event === 'string' ? flags.event : 'manual'
   const transcript = typeof flags.transcript === 'string' ? flags.transcript : ''
   try { setPriority(10) } catch {}

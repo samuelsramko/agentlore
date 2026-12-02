@@ -10,7 +10,7 @@ export function checkBudget({ lines, maxLines = 200 }) {
   return [{
     id: 'size-budget',
     severity: 'error',
-    file: '.teamctx/',
+    file: '.agentlore/',
     message: `compiled block is ${lines} lines, over budget.maxLines ${maxLines}; prune, merge or scope rules`,
   }]
 }

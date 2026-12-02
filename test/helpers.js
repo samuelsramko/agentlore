@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const BIN = fileURLToPath(new URL('../bin/teamctx.js', import.meta.url))
+const BIN = fileURLToPath(new URL('../bin/agentlore.js', import.meta.url))
 /** @type {string[]} */
 const made = []
 /** @param {string} prefix */
@@ -15,14 +15,14 @@ export const cleanup = () => { for (const d of made.splice(0)) rmSync(d, { recur
 
 /** @type {Record<string, string|undefined>|null} */
 let ENV = null
-/** Environment with HOME, TEAMCTX_HOME and CLAUDE_CONFIG_DIR in a temp dir, so the real home is never touched. */
+/** Environment with HOME, AGENTLORE_HOME and CLAUDE_CONFIG_DIR in a temp dir, so the real home is never touched. */
 export function env() {
   if (ENV) return ENV
-  const home = tempDir('teamctx-home-')
+  const home = tempDir('agentlore-home-')
   ENV = {
     ...process.env,
     HOME: home,
-    TEAMCTX_HOME: join(home, '.teamctx'),
+    AGENTLORE_HOME: join(home, '.agentlore'),
     CLAUDE_CONFIG_DIR: join(home, '.claude'),
     CODEX_HOME: join(home, '.codex'),
     GIT_CONFIG_NOSYSTEM: '1',
@@ -47,16 +47,16 @@ export function writeFiles(root, files) {
 
 /** A temp git repo with the given files. @param {Record<string, string>} [files] @param {string} [branch] */
 export function repo(files = {}, branch = 'main') {
-  const root = tempDir('teamctx-repo-')
+  const root = tempDir('agentlore-repo-')
   git(root, 'init', '-q', '-b', branch)
   writeFiles(root, files)
   return root
 }
 
 /** A temp directory that is not a git repo. */
-export const plainDir = () => tempDir('teamctx-plain-')
+export const plainDir = () => tempDir('agentlore-plain-')
 
-/** Runs bin/teamctx.js in cwd. @param {string} cwd @param {...string} args */
+/** Runs bin/agentlore.js in cwd. @param {string} cwd @param {...string} args */
 export function cli(cwd, ...args) {
   const r = spawnSync(process.execPath, [BIN, ...args], { cwd, env: env(), encoding: 'utf8' })
   return { code: r.status, stdout: r.stdout, stderr: r.stderr, lines: r.stdout.split('\n').filter(Boolean) }

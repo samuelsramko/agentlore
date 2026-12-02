@@ -1,4 +1,4 @@
-// teamctx hook <session-start|session-end|post-commit>: entry points for the Claude Code hooks and the git post-commit hook.
+// agentlore hook <session-start|session-end|post-commit>: entry points for the Claude Code hooks and the git post-commit hook.
 // A hook never blocks a session, never prints noise and never fails: every path exits 0 and nothing reaches stderr.
 // Payloads (https://code.claude.com/docs/en/hooks): every event gets { session_id, transcript_path, cwd, hook_event_name };
 // SessionStart adds `source` (startup|resume|clear|compact|fork), SessionEnd adds `reason` (clear|resume|logout|prompt_input_exit|other).
@@ -9,12 +9,12 @@ import { fileURLToPath } from 'node:url'
 import { hasConfig, loadConfig } from '../config.js'
 import { findRoot } from '../paths.js'
 
-export const BIN = fileURLToPath(new URL('../../bin/teamctx.js', import.meta.url))
+export const BIN = fileURLToPath(new URL('../../bin/agentlore.js', import.meta.url))
 const EVENTS = ['session-start', 'session-end', 'post-commit']
 /** SessionStart must answer within 1.5 s; leave room for process start and exit. */
 const START_BUDGET_MS = 1100
-const MARKER = '# teamctx:post-commit'
-const PREV = 'post-commit.teamctx-prev'
+const MARKER = '# agentlore:post-commit'
+const PREV = 'post-commit.agentlore-prev'
 
 /**
  * Reads a hook payload from a stream; resolves '' on a TTY, on error, or after `ms` without end-of-input.
@@ -55,14 +55,14 @@ export function parsePayload(text) {
 }
 
 /**
- * Starts `teamctx background` fully detached (own session, stdio ignored) and returns at once.
+ * Starts `agentlore background` fully detached (own session, stdio ignored) and returns at once.
  * @param {string} event @param {string} root @param {string} [transcript]
  */
 export function spawnBackground(event, root, transcript) {
   const args = [BIN, 'background', '--event', event, '--cwd', root]
   if (typeof transcript === 'string' && transcript && !transcript.startsWith('-')) args.push('--transcript', transcript)
   const child = spawn(process.execPath, args, {
-    cwd: root, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, TEAMCTX_BACKGROUND: '1' },
+    cwd: root, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, AGENTLORE_BACKGROUND: '1' },
   })
   child.on('error', () => {})
   child.unref()
@@ -75,14 +75,14 @@ const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 export function postCommitScript(version) {
   return [
     '#!/bin/sh',
-    `${MARKER} (installed because hooks.gitPostCommit is true in .teamctx/config.json; set it to false to remove)`,
-    `# Runs teamctx in the background after each commit; it never changes the commit's outcome.`,
+    `${MARKER} (installed because hooks.gitPostCommit is true in .agentlore/config.json; set it to false to remove)`,
+    `# Runs agentlore in the background after each commit; it never changes the commit's outcome.`,
     `prev="$(dirname "$0")/${PREV}"`,
     'status=0',
     'if [ -x "$prev" ]; then "$prev" "$@"; status=$?; fi',
-    'if [ -z "$TEAMCTX_BACKGROUND$TEAMCTX_NESTED" ]; then',
+    'if [ -z "$AGENTLORE_BACKGROUND$AGENTLORE_NESTED" ]; then',
     `  if [ -f ${shq(BIN)} ]; then ${shq(process.execPath)} ${shq(BIN)} hook post-commit`,
-    `  else npx -y teamctx@${version} hook post-commit; fi </dev/null >/dev/null 2>&1 &`,
+    `  else npx -y agentlore@${version} hook post-commit; fi </dev/null >/dev/null 2>&1 &`,
     'fi',
     'exit $status',
     '',
@@ -151,8 +151,8 @@ export async function driftConflicts(root, config, load, deadline) {
   return Array.isArray(list) ? list.map(describe).map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean) : []
 }
 
-export const STALE_HEADER = 'teamctx: the team context below is newer than your local CLAUDE.md'
-export const CONFLICT_HEADER = 'teamctx: your local instructions conflict with team rules. Follow the team rule, or propose a change to .teamctx/ instead of working around it.'
+export const STALE_HEADER = 'agentlore: the team context below is newer than your local CLAUDE.md'
+export const CONFLICT_HEADER = 'agentlore: your local instructions conflict with team rules. Follow the team rule, or propose a change to .agentlore/ instead of working around it.'
 
 /**
  * The team block, capped to `maxLines` lines (the last kept line says how much was cut). @param {string} markdown @param {number} maxLines
@@ -161,11 +161,11 @@ export function capLines(markdown, maxLines) {
   const lines = markdown.split('\n')
   const max = Math.max(2, Math.floor(maxLines) || 200)
   if (lines.length <= max) return markdown
-  return [...lines.slice(0, max - 1), `(${lines.length - max + 1} more lines in .teamctx/)`].join('\n')
+  return [...lines.slice(0, max - 1), `(${lines.length - max + 1} more lines in .agentlore/)`].join('\n')
 }
 
 /**
- * SessionStart work. Never writes to the working tree: when the generated files are behind `.teamctx/`, the freshly
+ * SessionStart work. Never writes to the working tree: when the generated files are behind `.agentlore/`, the freshly
  * rendered team block goes into `additionalContext` instead, so the agent runs with the current rules and nothing on
  * disk changes. Conflict warnings from drift go into the same `additionalContext`. Also keeps the git post-commit hook
  * (in .git/hooks, outside the working tree) in sync with `hooks.gitPostCommit`.
@@ -186,7 +186,7 @@ export async function sessionStart(root, opts = {}) {
   try { await syncPostCommitHook(root, config.hooks?.gitPostCommit === true) } catch {}
   const conflicts = await driftConflicts(root, config, opts.loadDrift || (() => import('./drift.js')), deadline)
   if (conflicts.length) {
-    const lines = conflicts.slice(0, 3).map((c) => (/^teamctx:/.test(c) ? c : `teamctx: ${c}`).slice(0, 260))
+    const lines = conflicts.slice(0, 3).map((c) => (/^agentlore:/.test(c) ? c : `agentlore: ${c}`).slice(0, 260))
     parts.push([CONFLICT_HEADER, ...lines].join('\n'))
   }
   if (!parts.length) return ''
@@ -205,9 +205,9 @@ function mute() {
 
 /** @param {string[]} args @param {any} ctx @returns {Promise<number>} */
 export async function run(args, ctx) {
-  // Loop guards: a nested `claude -p` run by the transcript extractor (TEAMCTX_NESTED), or anything our own background
-  // job starts (TEAMCTX_BACKGROUND), never triggers teamctx again.
-  if (process.env.TEAMCTX_NESTED || process.env.TEAMCTX_BACKGROUND) return 0
+  // Loop guards: a nested `claude -p` run by the transcript extractor (AGENTLORE_NESTED), or anything our own background
+  // job starts (AGENTLORE_BACKGROUND), never triggers agentlore again.
+  if (process.env.AGENTLORE_NESTED || process.env.AGENTLORE_BACKGROUND) return 0
   const started = Date.now()
   mute()
   try {
@@ -222,6 +222,8 @@ export async function run(args, ctx) {
       if (text) writeSync(1, text + '\n')
       setTimeout(() => process.exit(0), 50).unref() // do not wait for a slow drift check to settle
     } else {
+      const { isPaused } = await import('./resume.js')
+      if (isPaused(root)) return 0 // this developer paused agentlore here (agentlore pause, or AGENTLORE_AUTO=0)
       spawnBackground(event, root, event === 'session-end' ? payload.transcript_path : '')
     }
   } catch {}

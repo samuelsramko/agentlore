@@ -9,21 +9,21 @@ after(cleanup)
 
 const RULE = '---\nid: use-pnpm\ntitle: Use pnpm, not npm\nstatus: approved\nscope: ["**"]\n---\nThe lockfile is pnpm-lock.yaml.\n'
 
-/** A repo with .teamctx/ set up (no init run). @param {Record<string, any>} [config] */
+/** A repo with .agentlore/ set up (no init run). @param {Record<string, any>} [config] */
 function setUp(config = { version: 1, targets: ['claude', 'agents'] }) {
   return repo({
-    '.teamctx/config.json': JSON.stringify(config, null, 2) + '\n',
-    '.teamctx/rules/use-pnpm.md': RULE,
+    '.agentlore/config.json': JSON.stringify(config, null, 2) + '\n',
+    '.agentlore/rules/use-pnpm.md': RULE,
     'CLAUDE.md': '# Project\n\nHand-written notes stay.\n',
   })
 }
 
-test('compile without .teamctx/ exits 2 with a hint to run init', () => {
+test('compile without .agentlore/ exits 2 with a hint to run init', () => {
   const root = repo()
   const r = cli(root, 'compile')
   assert.equal(r.code, 2)
   assert.equal(r.stdout, '')
-  assert.match(r.stderr, /teamctx init/)
+  assert.match(r.stderr, /agentlore init/)
   assert.equal(r.stderr.trim().split('\n').length, 1)
 })
 
@@ -45,7 +45,7 @@ test('compile --check exits 0 when up to date and 1 when not, writing nothing', 
   const first = cli(root, 'compile', '--check')
   assert.equal(first.code, 1)
   assert.deepEqual(first.lines.slice(0, 2), ['out of date: CLAUDE.md', 'out of date: AGENTS.md'])
-  assert.match(first.lines[2], /run teamctx compile/)
+  assert.match(first.lines[2], /run agentlore compile/)
   assert.equal(read(root, 'CLAUDE.md'), '# Project\n\nHand-written notes stay.\n')
   assert.equal(existsSync(join(root, 'AGENTS.md')), false)
 
@@ -54,7 +54,7 @@ test('compile --check exits 0 when up to date and 1 when not, writing nothing', 
   assert.equal(ok.code, 0)
   assert.deepEqual(ok.lines, ['up to date'])
 
-  writeFiles(root, { '.teamctx/rules/tests.md': '---\nid: tests\ntitle: Run tests before pushing\n---\n' })
+  writeFiles(root, { '.agentlore/rules/tests.md': '---\nid: tests\ntitle: Run tests before pushing\n---\n' })
   const stale = cli(root, 'compile', '--check')
   assert.equal(stale.code, 1)
   assert.ok(stale.lines.includes('out of date: CLAUDE.md'))
@@ -101,19 +101,19 @@ test('budget warnings go to stderr', () => {
 
 test('compile reports removed files, honours --quiet and rejects bad input', () => {
   const root = setUp({ version: 1, targets: ['cursor'] })
-  writeFiles(root, { '.teamctx/rules/money.md': '---\nid: money\ntitle: Amounts are integers\nscope: ["src/payments/**"]\n---\n' })
+  writeFiles(root, { '.agentlore/rules/money.md': '---\nid: money\ntitle: Amounts are integers\nscope: ["src/payments/**"]\n---\n' })
   assert.equal(cli(root, 'compile').code, 0)
-  assert.ok(existsSync(join(root, '.cursor', 'rules', 'teamctx-src-payments.mdc')))
-  writeFiles(root, { '.teamctx/rules/money.md': '---\nid: money\ntitle: Amounts are integers\nstatus: proposed\n---\n' })
-  assert.deepEqual(cli(root, 'compile').lines, ['removed .cursor/rules/teamctx-src-payments.mdc'])
+  assert.ok(existsSync(join(root, '.cursor', 'rules', 'agentlore-src-payments.mdc')))
+  writeFiles(root, { '.agentlore/rules/money.md': '---\nid: money\ntitle: Amounts are integers\nstatus: proposed\n---\n' })
+  assert.deepEqual(cli(root, 'compile').lines, ['removed .cursor/rules/agentlore-src-payments.mdc'])
 
-  writeFiles(root, { '.teamctx/rules/x.md': '---\nid: x\ntitle: Something new\n---\n' })
+  writeFiles(root, { '.agentlore/rules/x.md': '---\nid: x\ntitle: Something new\n---\n' })
   const quiet = cli(root, 'compile', '--quiet')
   assert.equal(quiet.code, 0)
   assert.equal(quiet.stdout + quiet.stderr, '')
 
   assert.equal(cli(root, 'compile', '--chek').code, 2)
-  writeFiles(root, { '.teamctx/config.json': '{ nope' })
+  writeFiles(root, { '.agentlore/config.json': '{ nope' })
   const bad = cli(root, 'compile')
   assert.equal(bad.code, 2)
   assert.match(bad.stderr, /config\.json is not valid JSON/)

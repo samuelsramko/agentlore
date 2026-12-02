@@ -1,4 +1,4 @@
-// teamctx capture [--auto] [--source <id>] [--transcript <path>] [--json]
+// agentlore capture [--auto] [--source <id>] [--transcript <path>] [--json]
 // Collects local learnings from the configured sources into the private inbox. See SPEC.md "Sources (capture)".
 // Silent and never throws with --auto (it runs in the background after every Claude Code session).
 import { userInfo } from 'node:os'
@@ -114,7 +114,7 @@ function pruneHashes(hashes) {
 export async function capture(root, config, opts = {}) {
   /** @type {CaptureResult} */
   const result = { captured: 0, duplicates: 0, dropped: { empty: 0, tooLong: 0, redacted: 0, personal: 0 }, sources: {}, items: [] }
-  if (!root || (opts.auto && process.env.TEAMCTX_NESTED)) return result
+  if (!root || (opts.auto && process.env.AGENTLORE_NESTED)) return result
   const state = loadState(root)
   /** @type {Array<import('../sources/common.js').RawCandidate>} */
   const raw = []
@@ -188,12 +188,12 @@ export async function run(args, ctx) {
     return 0
   }
   if (flags.source !== undefined && !(typeof flags.source === 'string' && SOURCES[flags.source])) {
-    ctx.err(`teamctx capture: unknown source "${flags.source === true ? '' : flags.source}"; use one of ${Object.keys(SOURCES).join(', ')}`)
+    ctx.err(`agentlore capture: unknown source "${flags.source === true ? '' : flags.source}"; use one of ${Object.keys(SOURCES).join(', ')}`)
     return 2
   }
   const r = await capture(ctx.root, ctx.config, opts)
   if (ctx.json) { ctx.emit(r); return 0 }
   ctx.out(`captured ${plural(r.captured, 'new learning')} (${r.duplicates} already in team context)`)
-  for (const [id, s] of Object.entries(r.sources)) if (s.error) ctx.err(`teamctx capture: ${id} failed: ${s.error}`)
+  for (const [id, s] of Object.entries(r.sources)) if (s.error) ctx.err(`agentlore capture: ${id} failed: ${s.error}`)
   return 0
 }

@@ -29,10 +29,10 @@ test('hooks exit 0 silently on empty, invalid or missing input and unknown event
   }
 })
 
-test('hooks exit at once inside a nested claude -p (TEAMCTX_NESTED)', () => {
+test('hooks exit at once inside a nested claude -p (AGENTLORE_NESTED)', () => {
   const { root } = makeRepo(base, { remote: false })
-  writeFileSync(join(root, '.teamctx', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\n')
-  const env = { TEAMCTX_NESTED: '1' }
+  writeFileSync(join(root, '.agentlore', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\n')
+  const env = { AGENTLORE_NESTED: '1' }
   const start = cli(['hook', 'session-start'], { cwd: root, input: JSON.stringify({ cwd: root }), env })
   assert.deepEqual([start.status, start.stdout, start.stderr], [0, '', '']) // stale targets, but no output
   const end = cli(['hook', 'session-end'], { cwd: root, input: endPayload(root), env })
@@ -70,7 +70,7 @@ test('session-start with up-to-date targets prints nothing', () => {
 
 test('session-start with stale targets injects the fresh team block and writes nothing', () => {
   const { root } = makeRepo(base, { remote: false })
-  writeFileSync(join(root, '.teamctx', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\nUnder 400 changed lines.\n')
+  writeFileSync(join(root, '.agentlore', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\nUnder 400 changed lines.\n')
   const files = ['CLAUDE.md', 'AGENTS.md'].map((f) => readFileSync(join(root, f), 'utf8'))
   const status = git(['status', '--porcelain', '--untracked-files=all'], root)
   const payload = JSON.stringify({ session_id: 's1', transcript_path: '/x.jsonl', cwd: root, hook_event_name: 'SessionStart', source: 'startup' })
@@ -80,7 +80,7 @@ test('session-start with stale targets injects the fresh team block and writes n
   assert.ok(r.ms < 1500, `took ${r.ms} ms`)
   const ctx = contextOf(r.stdout)
   const lines = ctx.split('\n')
-  assert.equal(lines[0], 'teamctx: the team context below is newer than your local CLAUDE.md')
+  assert.equal(lines[0], 'agentlore: the team context below is newer than your local CLAUDE.md')
   assert.equal(lines[1], '# Team context')
   assert.match(ctx, /- Keep pull requests small\. Under 400 changed lines\./)
   assert.match(ctx, /- Use pnpm, not npm\./)
@@ -91,16 +91,16 @@ test('session-start with stale targets injects the fresh team block and writes n
 
 test('the injected block is capped to budget.maxLines', () => {
   const { root } = makeRepo(base, { remote: false, config: { budget: { maxLines: 5 } } })
-  for (let i = 0; i < 10; i++) writeFileSync(join(root, '.teamctx', 'rules', `rule-${i}.md`), `---\nid: rule-${i}\ntitle: Rule number ${i}\n---\n`)
+  for (let i = 0; i < 10; i++) writeFileSync(join(root, '.agentlore', 'rules', `rule-${i}.md`), `---\nid: rule-${i}\ntitle: Rule number ${i}\n---\n`)
   const r = cli(['hook', 'session-start'], { cwd: root, input: JSON.stringify({ cwd: root }) })
   const lines = contextOf(r.stdout).split('\n')
   assert.equal(lines.length, 1 + 5)
-  assert.match(lines[5], /^\(\d+ more lines in \.teamctx\/\)$/)
+  assert.match(lines[5], /^\(\d+ more lines in \.agentlore\/\)$/)
 })
 
-test('session-start uses the payload cwd and skips repos without .teamctx', () => {
+test('session-start uses the payload cwd and skips repos without .agentlore', () => {
   const { root } = makeRepo(base, { remote: false })
-  writeFileSync(join(root, '.teamctx', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\n')
+  writeFileSync(join(root, '.agentlore', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\n')
   const elsewhere = join(base, 'elsewhere')
   mkdirSync(elsewhere, { recursive: true })
   const r = cli(['hook', 'session-start'], { cwd: elsewhere, input: JSON.stringify({ cwd: root, hook_event_name: 'SessionStart', source: 'resume' }) })
@@ -122,15 +122,15 @@ test('drift conflicts from conflictsForSession go into additionalContext, next t
   /** @param {(root: string, config: any) => any} fn */
   const drift = (fn) => async () => ({ conflictsForSession: fn })
 
-  // every conflict line starts with "teamctx:" (not doubled), at most 3 of them
-  const ctx = contextOf(await sessionStart(root, { loadDrift: drift(() => [conflict, 'teamctx: already prefixed', 'third', 'fourth']) }))
-  assert.equal(ctx, `${CONFLICT_HEADER}\nteamctx: ${conflict.message}\nteamctx: already prefixed\nteamctx: third`)
+  // every conflict line starts with "agentlore:" (not doubled), at most 3 of them
+  const ctx = contextOf(await sessionStart(root, { loadDrift: drift(() => [conflict, 'agentlore: already prefixed', 'third', 'fourth']) }))
+  assert.equal(ctx, `${CONFLICT_HEADER}\nagentlore: ${conflict.message}\nagentlore: already prefixed\nagentlore: third`)
 
-  writeFileSync(join(root, '.teamctx', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\n')
+  writeFileSync(join(root, '.agentlore', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\n')
   const both = contextOf(await sessionStart(root, { loadDrift: drift(async () => ['use npm conflicts with use pnpm']) }))
   assert.ok(both.startsWith(`${STALE_HEADER}\n# Team context\n`))
-  assert.ok(both.endsWith(`\n\n${CONFLICT_HEADER}\nteamctx: use npm conflicts with use pnpm`))
-  rmSync(join(root, '.teamctx', 'rules', 'small-prs.md'))
+  assert.ok(both.endsWith(`\n\n${CONFLICT_HEADER}\nagentlore: use npm conflicts with use pnpm`))
+  rmSync(join(root, '.agentlore', 'rules', 'small-prs.md'))
 
   assert.equal(await sessionStart(root, { loadDrift: drift(() => []) }), '')
   assert.equal(await sessionStart(root, { loadDrift: async () => { throw new Error('missing') } }), '')
@@ -149,7 +149,7 @@ test('hook session-start reports a real drift conflict from CLAUDE.local.md', ()
   assert.ok(r.ms < 1500, `took ${r.ms} ms`)
   const lines = contextOf(r.stdout).split('\n')
   assert.equal(lines[0], CONFLICT_HEADER)
-  assert.match(lines[1], /^teamctx: CLAUDE\.local\.md:1 ".*" contradicts team rule "Use pnpm, not npm" \(\.teamctx\/rules\/use-pnpm\.md\)$/)
+  assert.match(lines[1], /^agentlore: CLAUDE\.local\.md:1 ".*" contradicts team rule "Use pnpm, not npm" \(\.agentlore\/rules\/use-pnpm\.md\)$/)
 })
 
 test('session-start installs the git post-commit hook when enabled, chains the old one, and removes it when disabled', async () => {
@@ -162,8 +162,8 @@ test('session-start installs the git post-commit hook when enabled, chains the o
   let r = cli(['hook', 'session-start'], { cwd: root, input: '' })
   assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', ''])
   const installed = readFileSync(join(hooks, 'post-commit'), 'utf8')
-  assert.match(installed, /# teamctx:post-commit/)
-  assert.equal(readFileSync(join(hooks, 'post-commit.teamctx-prev'), 'utf8'), original)
+  assert.match(installed, /# agentlore:post-commit/)
+  assert.equal(readFileSync(join(hooks, 'post-commit.agentlore-prev'), 'utf8'), original)
   assert.equal(await syncPostCommitHook(root, true), 'unchanged') // idempotent
   assert.equal(readFileSync(join(hooks, 'post-commit'), 'utf8'), installed)
 
@@ -173,11 +173,11 @@ test('session-start installs the git post-commit hook when enabled, chains the o
   assert.ok(await waitFor(() => existsSync(log) && readFileSync(log, 'utf8').includes('"post-commit"')), 'post-commit started a background run')
   await waitFor(() => !existsSync(join(stateDir(root), 'lock')))
 
-  writeFileSync(join(root, '.teamctx', 'config.json'), JSON.stringify({ version: 1, targets: ['claude', 'agents'], hooks: { gitPostCommit: false } }))
+  writeFileSync(join(root, '.agentlore', 'config.json'), JSON.stringify({ version: 1, targets: ['claude', 'agents'], hooks: { gitPostCommit: false } }))
   r = cli(['hook', 'session-start'], { cwd: root, input: '' })
   assert.equal(r.status, 0)
   assert.equal(readFileSync(join(hooks, 'post-commit'), 'utf8'), original)
-  assert.equal(existsSync(join(hooks, 'post-commit.teamctx-prev')), false)
+  assert.equal(existsSync(join(hooks, 'post-commit.agentlore-prev')), false)
 })
 
 test('readStdin gives up after the timeout on an open stream; parsePayload tolerates junk', async () => {

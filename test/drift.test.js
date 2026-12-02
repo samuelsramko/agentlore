@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'teamctx.js')
-const sandbox = realpathSync(mkdtempSync(join(tmpdir(), 'teamctx-drift-')))
-const ENV = { HOME: join(sandbox, 'home'), TEAMCTX_HOME: join(sandbox, 'teamctx-home'), CLAUDE_CONFIG_DIR: join(sandbox, 'claude') }
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agentlore.js')
+const sandbox = realpathSync(mkdtempSync(join(tmpdir(), 'agentlore-drift-')))
+const ENV = { HOME: join(sandbox, 'home'), AGENTLORE_HOME: join(sandbox, 'agentlore-home'), CLAUDE_CONFIG_DIR: join(sandbox, 'claude') }
 Object.assign(process.env, ENV)
 
 const { conflictsForSession, drift, excerpt, proseOnly } = await import('../src/commands/drift.js')
@@ -29,14 +29,14 @@ const LONG_USER_LINE = 'Always use npm when installing packages, because the cor
 function repo({ local = true } = {}) {
   const root = realpathSync(mkdtempSync(join(sandbox, 'repo-')))
   mkdirSync(join(root, '.git'))
-  put(join(root, '.teamctx', 'config.json'), JSON.stringify({ version: 1, targets: ['claude'] }))
-  put(join(root, '.teamctx', 'rules', 'use-pnpm.md'), '---\nid: use-pnpm\ntitle: Use pnpm, not npm\nstatus: approved\n---\nUse pnpm for every install and script.\n')
-  put(join(root, '.teamctx', 'rules', 'run-tests.md'), '---\nid: run-tests\ntitle: Run tests before pushing\n---\n')
+  put(join(root, '.agentlore', 'config.json'), JSON.stringify({ version: 1, targets: ['claude'] }))
+  put(join(root, '.agentlore', 'rules', 'use-pnpm.md'), '---\nid: use-pnpm\ntitle: Use pnpm, not npm\nstatus: approved\n---\nUse pnpm for every install and script.\n')
+  put(join(root, '.agentlore', 'rules', 'run-tests.md'), '---\nid: run-tests\ntitle: Run tests before pushing\n---\n')
   if (local) {
     put(join(root, 'CLAUDE.local.md'), '# My notes\n\n- Use npm for installs.\n- Keep commits small.\n\n```sh\nnpm install\n```\n')
     put(join(root, '.cursor', 'rules', 'mine.mdc'), '---\ndescription: local\nalwaysApply: true\n---\nNever use pnpm in this repo.\n')
-    // Owned by teamctx: ignored even if it says the opposite.
-    put(join(root, '.cursor', 'rules', 'teamctx.mdc'), '---\nalwaysApply: true\n---\nUse npm.\n')
+    // Owned by agentlore: ignored even if it says the opposite.
+    put(join(root, '.cursor', 'rules', 'agentlore.mdc'), '---\nalwaysApply: true\n---\nUse npm.\n')
     put(join(claudeMemoryDir(root), 'npm.md'), '---\nname: npm\ndescription: Prefer npm over pnpm for this project.\ntype: feedback\n---\nThe user said so.\n')
     put(join(claudeMemoryDir(root), 'MEMORY.md'), '- [npm](npm.md) - use npm here\n')
   }
@@ -77,8 +77,8 @@ test('drift: out-of-date targets, pending inbox, expired and stale team rules', 
     fingerprint: 'f'.repeat(40), kind: 'rule', title: 'Use the ledger', body: 'Write balances through the ledger.', scope: ['**'],
     author: 'alice', origin: { tool: 'claude-code', source: 'memory' }, capturedAt: '2026-12-02T10:00:00Z', redactions: 0,
   })
-  put(join(root, '.teamctx', 'rules', 'old.md'), '---\nid: old\ntitle: Old\nexpires: 2020-01-01\n---\n')
-  put(join(root, '.teamctx', 'rules', 'legacy.md'), '---\nid: legacy\ntitle: Legacy API\nrefs: ["src/legacy.ts"]\n---\n')
+  put(join(root, '.agentlore', 'rules', 'old.md'), '---\nid: old\ntitle: Old\nexpires: 2020-01-01\n---\n')
+  put(join(root, '.agentlore', 'rules', 'legacy.md'), '---\nid: legacy\ntitle: Legacy API\nrefs: ["src/legacy.ts"]\n---\n')
   compile(root, cfg)
   r = drift(root, cfg)
   assert.deepEqual(r.outOfDate, [])
@@ -95,7 +95,7 @@ test('conflictsForSession: at most 3 short strings, never throws', () => {
     assert.equal(lines.length, 3)
     for (const l of lines) {
       assert.ok(l.length < 220, l)
-      assert.match(l, /contradicts team rule "Use pnpm, not npm" \(\.teamctx\/rules\/use-pnpm\.md\)$/)
+      assert.match(l, /contradicts team rule "Use pnpm, not npm" \(\.agentlore\/rules\/use-pnpm\.md\)$/)
       assert.ok(!l.includes(LONG_USER_LINE))
     }
   } finally {
@@ -106,8 +106,8 @@ test('conflictsForSession: at most 3 short strings, never throws', () => {
   assert.deepEqual(conflictsForSession(join(sandbox, 'does-not-exist')), [])
 })
 
-test('proseOnly blanks front matter, code, headings and the teamctx block but keeps line numbers', () => {
-  const text = '---\ndescription: Prefer npm\nname: x\n---\n# Heading\nUse npm.\n```\nnpm i\n```\n<!-- teamctx:begin -->\nUse pnpm.\n<!-- teamctx:end -->\n'
+test('proseOnly blanks front matter, code, headings and the agentlore block but keeps line numbers', () => {
+  const text = '---\ndescription: Prefer npm\nname: x\n---\n# Heading\nUse npm.\n```\nnpm i\n```\n<!-- agentlore:begin -->\nUse pnpm.\n<!-- agentlore:end -->\n'
   const out = proseOnly(text, { keepDescription: true }).split('\n')
   assert.equal(out.length, text.split('\n').length)
   assert.equal(out[1], 'Prefer npm')
@@ -126,8 +126,8 @@ test('drift CLI: short text report and exit 1 on drift; --json; exit 0 when in s
   const r = cli(root)
   assert.equal(r.status, 1, r.stderr)
   const lines = r.stdout.trim().split('\n')
-  assert.match(lines[0], /^teamctx drift: 3 conflicts, 1 file out of date$/)
-  assert.ok(lines.some((l) => /^out of date {2}CLAUDE\.md: run teamctx compile$/.test(l)))
+  assert.match(lines[0], /^agentlore drift: 3 conflicts, 1 file out of date$/)
+  assert.ok(lines.some((l) => /^out of date {2}CLAUDE\.md: run agentlore compile$/.test(l)))
   assert.ok(lines.some((l) => /^conflict {5}CLAUDE\.local\.md:3 "Use npm for installs\." vs team rule use-pnpm$/.test(l)))
   assert.ok(lines.length <= 8)
 
@@ -142,5 +142,5 @@ test('drift CLI: short text report and exit 1 on drift; --json; exit 0 when in s
   compile(clean, loadConfig(clean))
   const ok = cli(clean)
   assert.equal(ok.status, 0, ok.stdout + ok.stderr)
-  assert.match(ok.stdout, /^teamctx drift: in sync/)
+  assert.match(ok.stdout, /^agentlore drift: in sync/)
 })

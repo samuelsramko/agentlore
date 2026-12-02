@@ -1,10 +1,10 @@
 {
-  "name": "teamctx",
+  "name": "agentlore",
   "version": "0.1.0",
   "description": "Team memory for coding agents: what each developer's agent learns becomes a reviewed, shared rule for everyone's agents. Git-native, zero dependencies, invisible after init.",
   "type": "module",
   "bin": {
-    "teamctx": "bin/teamctx.js"
+    "agentlore": "bin/agentlore.js"
   },
   "files": [
     "bin",

@@ -8,7 +8,7 @@ import { compile } from '../src/compile.js'
 import { loadConfig } from '../src/config.js'
 import { fingerprint } from '../src/util.js'
 
-export const BIN = fileURLToPath(new URL('../bin/teamctx.js', import.meta.url))
+export const BIN = fileURLToPath(new URL('../bin/agentlore.js', import.meta.url))
 
 // Records each call to $FAKE_GH_LOG; `pr create` stores the PR in $FAKE_GH_STATE and prints its URL; `pr list` prints them.
 const FAKE_GH = `#!NODE
@@ -22,7 +22,7 @@ if (args[0] === 'pr' && (args[1] === 'create' || args[1] === 'list') && process.
   process.stderr.write('HTTP 401: Bad credentials\\n'); process.exit(1)
 }
 if (args[0] === 'pr' && args[1] === 'create' && process.env.FAKE_GH_NO_LABEL && args.includes('--label')) {
-  process.stderr.write("could not add label: 'teamctx' not found\\n"); process.exit(1)
+  process.stderr.write("could not add label: 'agentlore' not found\\n"); process.exit(1)
 }
 if (args[0] === 'pr' && args[1] === 'create') {
   const pr = { number: prs.length + 1, url: 'https://github.com/acme/app/pull/' + (prs.length + 1), headRefName: val('--head'), title: val('--title'), body: val('--body') }
@@ -51,12 +51,12 @@ export function ghPrs(env) {
 }
 
 /**
- * Points HOME, TEAMCTX_HOME, CLAUDE_CONFIG_DIR and GIT_CONFIG_GLOBAL at a fresh temp dir and puts a fake `gh` first on PATH.
+ * Points HOME, AGENTLORE_HOME, CLAUDE_CONFIG_DIR and GIT_CONFIG_GLOBAL at a fresh temp dir and puts a fake `gh` first on PATH.
  * Every test file runs in its own process, so changing process.env here is safe.
  * @param {string} name
  */
 export function isolate(name) {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), `teamctx-${name}-`)))
+  const base = realpathSync(mkdtempSync(join(tmpdir(), `agentlore-${name}-`)))
   const home = join(base, 'home')
   const bin = join(base, 'bin')
   mkdirSync(home)
@@ -66,13 +66,13 @@ export function isolate(name) {
   writeFileSync(join(bin, 'gh'), FAKE_GH.replace('NODE', process.execPath), { mode: 0o755 })
   Object.assign(process.env, {
     HOME: home,
-    TEAMCTX_HOME: join(base, 'teamctx-home'),
+    AGENTLORE_HOME: join(base, 'agentlore-home'),
     CLAUDE_CONFIG_DIR: join(home, '.claude'),
     GIT_CONFIG_GLOBAL: gitconfig,
     GIT_CONFIG_NOSYSTEM: '1',
     PATH: `${bin}:${process.env.PATH}`,
   })
-  for (const k of ['TEAMCTX_BACKGROUND', 'CLAUDE_PROJECT_DIR', 'FAKE_GH_FAIL', 'FAKE_GH_NO_LABEL', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete process.env[k]
+  for (const k of ['AGENTLORE_BACKGROUND', 'CLAUDE_PROJECT_DIR', 'FAKE_GH_FAIL', 'FAKE_GH_NO_LABEL', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete process.env[k]
   return { base }
 }
 
@@ -85,20 +85,20 @@ export function git(args, cwd) {
 
 let n = 0
 /**
- * A repo with .teamctx (one rule seen by bob, decision 0001), compiled targets, one commit, and optionally a bare origin
+ * A repo with .agentlore (one rule seen by bob, decision 0001), compiled targets, one commit, and optionally a bare origin
  * reachable as https://github.com/acme/app.git (via url.<bare>.insteadOf).
  * @param {string} base @param {{ remote?: boolean, config?: Record<string, any> }} [opts]
  */
 export function makeRepo(base, opts = {}) {
   const dir = join(base, `case-${++n}`)
   const root = join(dir, 'app')
-  mkdirSync(join(root, '.teamctx', 'rules'), { recursive: true })
-  mkdirSync(join(root, '.teamctx', 'decisions'), { recursive: true })
+  mkdirSync(join(root, '.agentlore', 'rules'), { recursive: true })
+  mkdirSync(join(root, '.agentlore', 'decisions'), { recursive: true })
   git(['init', '-q', '-b', 'main'], root)
-  writeFileSync(join(root, '.teamctx', 'config.json'), JSON.stringify({ version: 1, targets: ['claude', 'agents'], ...(opts.config || {}) }, null, 2) + '\n')
-  writeFileSync(join(root, '.teamctx', 'rules', 'use-pnpm.md'),
+  writeFileSync(join(root, '.agentlore', 'config.json'), JSON.stringify({ version: 1, targets: ['claude', 'agents'], ...(opts.config || {}) }, null, 2) + '\n')
+  writeFileSync(join(root, '.agentlore', 'rules', 'use-pnpm.md'),
     '---\nid: use-pnpm\ntitle: Use pnpm, not npm\nstatus: approved\nscope: ["**"]\ncreated: 2026-11-01\nupdated: 2026-11-01\nseen: 1\nauthors: [bob]\norigin: claude-code memory\n---\nUse pnpm for every install and script.\n')
-  writeFileSync(join(root, '.teamctx', 'decisions', '0001-payments-go-through-the-ledger-service.md'),
+  writeFileSync(join(root, '.agentlore', 'decisions', '0001-payments-go-through-the-ledger-service.md'),
     '---\nid: "0001"\ntitle: Payments go through the ledger service\nstatus: accepted\ndate: 2026-11-01\nauthors: [bob]\n---\n## Context\nBalances drifted.\n\n## Decision\nAll balance writes go through services/ledger.\n\n## Consequences\nOne more hop.\n')
   writeFileSync(join(root, 'README.md'), '# app\n')
   compile(root, loadConfig(root))

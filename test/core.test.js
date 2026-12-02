@@ -76,7 +76,7 @@ test('normalize, fingerprint, similarity, slugify', () => {
 })
 
 test('findRoot walks up to .git; claudeProjectKey matches Claude Code', () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'teamctx-core-')))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'agentlore-core-')))
   mkdirSync(join(dir, '.git'))
   mkdirSync(join(dir, 'a', 'b'), { recursive: true })
   assert.equal(findRoot(join(dir, 'a', 'b')), dir)
