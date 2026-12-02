@@ -1,0 +1,39 @@
+// Source "claude-local": <root>/CLAUDE.local.md, plus <claudeDir>/CLAUDE.md when capture.includeUserLevel is true.
+// Bullet items and short paragraphs become candidates; the teamctx block itself is skipped.
+import { join } from 'node:path'
+import { claudeDir } from '../paths.js'
+import { displayPath, extractItems, readSource, splitLearning } from './common.js'
+
+export const id = 'claude-local'
+
+/**
+ * Candidates from one local instruction file (shared with the codex source).
+ * @param {string} text @param {import('./common.js').Origin} origin @returns {import('./common.js').RawCandidate[]}
+ */
+export function itemsToCandidates(text, origin) {
+  return extractItems(text).map((t) => ({ ...splitLearning(t), scope: ['**'], origin })).filter((c) => c.title)
+}
+
+/**
+ * @param {string} root @param {any} config @param {import('./common.js').HashState} state @param {import('./common.js').CollectOpts} [opts]
+ * @returns {Promise<import('./common.js').SourceResult>}
+ */
+export async function collect(root, config, state, opts = {}) {
+  const list = [{ file: join(root, 'CLAUDE.local.md'), source: 'local' }]
+  if (config?.capture?.includeUserLevel) list.push({ file: join(claudeDir(), 'CLAUDE.md'), source: 'user' })
+  /** @type {import('./common.js').RawCandidate[]} */
+  const candidates = []
+  /** @type {Record<string,string>} */
+  const hashes = {}
+  let files = 0
+  let unchanged = 0
+  for (const { file, source } of list) {
+    const src = readSource(file, state, opts)
+    if (!src) continue
+    files++
+    hashes[file] = src.hash
+    if (!src.changed) { unchanged++; continue }
+    candidates.push(...itemsToCandidates(src.text, { tool: 'claude-code', source, file: displayPath(file, root) }))
+  }
+  return { candidates, hashes, files, unchanged }
+}
