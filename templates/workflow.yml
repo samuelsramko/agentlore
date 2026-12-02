@@ -1,0 +1,56 @@
+# Installed by teamctx init. Checks the team context on pull requests and
+# opens or updates one review issue a week. Running teamctx init again only
+# moves the teamctx@<version> pins forward; your other edits stay.
+name: teamctx
+
+on:
+  pull_request:
+    paths:
+      - '.teamctx/**'
+      - 'CLAUDE.md'
+      - 'AGENTS.md'
+      - '.cursor/rules/teamctx*.mdc'
+      - '.github/copilot-instructions.md'
+      - '.windsurf/rules/teamctx.md'
+      - '.github/workflows/teamctx.yml'
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npx -y teamctx@{{version}} lint
+      - run: npx -y teamctx@{{version}} compile --check
+
+  review:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npx -y teamctx@{{version}} prune --issue
+        env:
+          GH_TOKEN: ${{ github.token }}
