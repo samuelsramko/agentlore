@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "targets": ["claude", "agents", "cursor"],
+  "budget": { "maxLines": 200 },
+  "capture": {
+    "sources": ["claude-memory", "claude-local", "codex", "cursor-local"],
+    "transcripts": false,
+    "includeUserLevel": false
+  },
+  "promote": {
+    "auto": true,
+    "minIntervalHours": 24,
+    "base": "main",
+    "branchPrefix": "teamctx/",
+    "draft": true,
+    "labels": ["teamctx"]
+  },
+  "prune": { "expireDays": 180 },
+  "hooks": { "gitPostCommit": false }
+}
