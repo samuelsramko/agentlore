@@ -39,8 +39,12 @@ export function scrub(text) {
   out = out.replace(EMAIL, () => { redactions++; return '[email]' })
   out = out.replace(HIGH_ENTROPY, (m) => {
     if (m.includes('/') && m.split('/').length > 2) return m // a path, not a token
-    if (/^[a-z-]+$/.test(m) || /^[A-Z_]+$/.test(m)) return m // identifiers
-    if (entropy(m) < 3.5) return m
+    // Identifiers: words joined by - or _ (kebab, snake, SCREAMING_SNAKE), camelCase or PascalCase names.
+    if (/^[A-Za-z][a-z0-9]*(?:[-_][A-Za-z0-9][a-z0-9]*)+$/.test(m) || /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(m)) return m
+    if (/^(?:[A-Z]?[a-z]+)(?:[A-Z][a-z]+|\d{1,4})+$/.test(m)) return m
+    // A real token mixes letters and digits; pure words or pure hex-free text is not one.
+    if (!/[0-9]/.test(m) || !/[A-Za-z]/.test(m)) return m
+    if (entropy(m) < (m.length < 40 ? 4.0 : 3.7)) return m
     redactions++
     return R
   })

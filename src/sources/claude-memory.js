@@ -8,7 +8,7 @@
 //     originSessionId: ...  modified: ...
 // and a markdown body: the fact or rule, then optional "**Why:**" and "**How to apply:**" paragraphs and
 // [[wikilinks]] to other memories. MEMORY.md is an index of `- [Title](file.md) — hook` lines.
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { claudeDir, claudeProjectKey } from '../paths.js'
 import { normalize } from '../util.js'
@@ -196,6 +196,11 @@ export async function collect(root, config, state, opts = {}) {
     }
     let names = []
     try { names = readdirSync(dir).filter((f) => f.endsWith('.md') && !f.startsWith('.') && !/^MEMORY\b/.test(f)).sort() } catch {}
+    // First run on a machine: only learnings from the last `capture.backfillDays` days, so an old
+    // memory folder doesn't flood the team with hundreds of items. Older files are recorded as seen.
+    const firstRun = !state.lastCapture && !opts.force
+    const backfillDays = Number(config?.capture?.backfillDays ?? 30)
+    const cutoff = firstRun && backfillDays > 0 ? Date.now() - backfillDays * 86_400_000 : 0
     for (const f of names) {
       const file = join(dir, f)
       const src = readSource(file, state, opts)
@@ -203,6 +208,11 @@ export async function collect(root, config, state, opts = {}) {
       files++
       hashes[file] = src.hash
       if (!src.changed) { unchanged++; continue }
+      if (cutoff) {
+        let mtime = 0
+        try { mtime = statSync(file).mtimeMs } catch {}
+        if (mtime && mtime < cutoff) { unchanged++; continue }
+      }
       const { data, body } = parseMemory(src.text)
       if (!KEEP_TYPES.has(memoryType(data))) continue
       if (looksPersonal([f, data.name, data.description].filter(Boolean).join(' '))) continue
