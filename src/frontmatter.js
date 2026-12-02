@@ -95,8 +95,10 @@ function fmtScalar(v) {
   if (v === null || v === undefined) return 'null'
   if (typeof v === 'boolean' || typeof v === 'number') return String(v)
   const s = String(v)
-  const plain = /^[A-Za-z0-9_@./~*+-][A-Za-z0-9 _@./~*+()-]*$/.test(s) && !/\s$/.test(s) &&
-    !/^(true|false|null|~|-?\d+)$/.test(s) && !s.includes(': ')
+  // Plain only when a strict YAML parser would read it back as the same string:
+  // no leading indicator (* & @ ` ! | > % ? - [ { ' " # ~), no ": " or " #", no trailing space.
+  const plain = /^[A-Za-z0-9_./+][A-Za-z0-9 _@./~*+()-]*$/.test(s) && !/\s$/.test(s) &&
+    !/^(true|false|null|yes|no|on|off|-?\d+(\.\d+)?)$/i.test(s) && !s.includes(': ') && !s.includes(' #')
   return plain ? s : JSON.stringify(s)
 }
 

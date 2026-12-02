@@ -47,6 +47,18 @@ test('decision ids with leading zeros stay strings', () => {
   assert.equal(parse(stringify({ id: '0003' }, '')).data.id, '0003')
 })
 
+test('stringify quotes values strict YAML would misread', () => {
+  const out = stringify({ scope: ['**', 'src/**'], owner: '@platform', home: '~/x', flag: 'yes', n: '1.5', c: 'a #b', d: '-x' }, '')
+  assert.match(out, /scope: \["\*\*", src\/\*\*\]/)
+  assert.match(out, /owner: "@platform"/)
+  assert.match(out, /home: "~\/x"/)
+  assert.match(out, /flag: "yes"/)
+  assert.match(out, /n: "1\.5"/)
+  assert.match(out, /c: "a #b"/)
+  assert.match(out, /d: "-x"/)
+  assert.deepEqual(parse(out).data, { scope: ['**', 'src/**'], owner: '@platform', home: '~/x', flag: 'yes', n: '1.5', c: 'a #b', d: '-x' })
+})
+
 test('no front matter returns the whole text as body', () => {
   const { data, body, hasFrontMatter } = parse('# Title\ntext')
   assert.equal(hasFrontMatter, false)
