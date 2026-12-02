@@ -1,0 +1,67 @@
+# promote: from your inbox to a reviewed team rule
+
+`teamctx promote` turns the learnings in your private inbox into a draft pull request. Merging the PR is the approval: the rules land in `.teamctx/` and every agent's instruction file. Normally the [SessionEnd hook](hooks.md) runs it for you (`promote --auto`); you only run it by hand to see or force a promotion.
+
+```
+teamctx promote             promote now (ignores the interval)
+teamctx promote --dry-run   show what would happen; writes nothing
+teamctx promote --json      machine-readable result
+teamctx promote --auto      what the hook runs: silent, respects promote.auto and minIntervalHours
+```
+
+## What happens
+
+1. **Pick candidates.** Inbox entries (`$TEAMCTX_HOME/state/<repo-key>/inbox/`) that were not promoted before.
+2. **Find your open PR.** `gh pr list --author @me` finds an open teamctx PR from you (branch `teamctx/<your-name>-<YYYYMMDD-HHmm>`). If there is one, the new learnings go on that branch instead of a new PR.
+3. **Work in a temporary worktree.** `git fetch origin <base>`, then `git worktree add --detach <state dir>/wt-...` at `origin/<base>` (or at the open PR's branch, merged with `origin/<base>` so it stays mergeable; conflicts in generated files are resolved by recompiling, any other conflict is left to the reviewer). Your checkout, index, current branch and stash are never touched, and no local branch is created.
+4. **Merge the learnings.**
+   - A learning that matches an existing rule (same fingerprint, or word similarity of at least 0.8) adds you to `authors` and increments `seen`.
+   - Anything new becomes `.teamctx/rules/<id>.md` (`status: approved`, `seen: 1`, `origin: <tool> <source>`) or, for decisions, `.teamctx/decisions/<NNNN>-<slug>.md` with the next number and `status: proposed`.
+   - Every learning is scrubbed again before it is written.
+5. **Compile** the team block into the configured targets inside the worktree.
+6. **Commit and push** (`teamctx: N learnings from <you>`) to `origin/<branch>`. teamctx's commits skip your git hooks (`core.hooksPath` is pointed nowhere), never prompt for credentials, and, when unattended, are not signed.
+7. **Open the PR**: `gh pr create --draft --label teamctx` with the title `teamctx: N learnings from <you>`. Before that, `gh label create teamctx --force` makes sure the label exists. The body has a table of the items, each with its origin tool and source, then "Merge = approve. Edit or delete files in this PR to change them." and how to turn auto-promote off. If the create still fails, it is retried once without `--label`. When updating an open PR instead, teamctx retitles it with the new total and comments with the added items.
+8. **Clean up.** The worktree is removed in every case (success, failure, crash recovery on the next run). Promoted candidates leave the inbox; `state.json` records their fingerprints, `lastPromote` and `openPr`.
+
+Without `gh`, or when `gh` cannot create the PR, the branch is still pushed and promote prints a compare URL to open the PR yourself. Without an `origin` remote, a manual promote commits to a local branch `teamctx/<you>-...` and prints its name.
+
+## --auto (the hook)
+
+`promote --auto` prints nothing, always exits 0, and does nothing unless all of these hold:
+
+- `promote.auto` is `true` (the default),
+- at least `promote.minIntervalHours` (default 24) have passed since the last promote,
+- the last failed attempt was more than an hour ago,
+- the repo has an `origin` remote and `gh` is installed (it never creates local-only branches or orphan branches without a PR),
+- `origin/<base>` already has `.teamctx/config.json` (teamctx is set up for the team).
+
+Errors are written to `log.jsonl`; `npx teamctx status` shows them.
+
+## Configuration (`.teamctx/config.json`)
+
+```json
+"promote": {
+  "auto": true,              // false: hooks never open PRs; manual promote still works
+  "minIntervalHours": 24,    // at most one automatic promote per interval
+  "base": "main",            // base branch; if origin has no such branch, origin/HEAD is used
+  "branchPrefix": "teamctx/",
+  "draft": true,
+  "labels": ["teamctx"]
+}
+```
+
+## Pausing
+
+- **Whole team:** set `"promote": { "auto": false }` and commit it. Learnings keep collecting in each developer's private inbox; nothing leaves the machine until someone runs `npx teamctx promote`.
+- **Yourself only:** turn the hooks off for yourself (see [hooks.md](hooks.md#pausing-and-uninstalling)).
+- **One learning:** delete its file from the PR, or close the PR. A closed PR's learnings are not proposed again.
+
+## Where things are written
+
+| What | Where |
+|---|---|
+| Branch with the changes | `origin/teamctx/<you>-<YYYYMMDD-HHmm>` |
+| Pull request | your git host, via `gh` |
+| Temporary worktree | `<state dir>/wt-<time>-<pid>/`, always removed |
+| Inbox and state | `$TEAMCTX_HOME/state/<repo-key>/` (mode 700) |
+| Your checkout | never written |
