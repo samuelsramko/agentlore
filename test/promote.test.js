@@ -354,6 +354,33 @@ test('status reports the inbox, the open PR and the hooks', () => {
   assert.ok(text.stdout.trim().split('\n').length <= 6)
 })
 
+test('prune --pr deletes expired rules on a branch with a PR, through the same worktree machinery', () => {
+  const { root, bare, env } = makeRepo(base)
+  writeFileSync(join(root, '.teamctx', 'rules', 'old-flag.md'), '---\nid: old-flag\ntitle: Keep the beta flag on\nexpires: 2026-01-01\n---\nUntil the launch.\n')
+  git(['add', '-A'], root)
+  git(['commit', '-q', '-m', 'add a rule that has expired'], root)
+  git(['push', '-q', 'origin', 'main'], root)
+  const before = checkout(root)
+  const r = cli(['prune', '--pr'], { cwd: root, env })
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /deleted\s+old-flag \(expired\)/)
+  assert.match(r.stdout, /opened a PR deleting 1 rule: https:\/\/github\.com\/acme\/app\/pull\/1/)
+  assert.deepEqual(checkout(root), before)
+  assert.ok(existsSync(join(root, '.teamctx', 'rules', 'old-flag.md')))
+  const branch = String(remoteBranches(bare).find((b) => b.startsWith('teamctx/prune-')))
+  assert.equal(git(['diff', '--name-status', `main...${branch}`, '--', '.teamctx'], bare), 'D\t.teamctx/rules/old-flag.md')
+  const pr = ghPrs(env)[0]
+  assert.equal(pr.title, 'teamctx: prune 1 rule')
+  assert.match(pr.body, /\| `old-flag` \| expired \| `\.teamctx\/rules\/old-flag\.md` \|/)
+  // a second run reuses the open prune PR, whose branch already deletes the rule: nothing new, no second PR
+  const again = cli(['prune', '--pr'], { cwd: root, env })
+  assert.equal(again.status, 0, again.stderr)
+  assert.match(again.stdout, /nothing to delete/)
+  assert.equal(ghPrs(env).length, 1)
+  assert.equal(remoteBranches(bare).filter((b) => b.startsWith('teamctx/')).length, 1)
+  assert.ok(existsSync(join(root, '.teamctx', 'rules', 'old-flag.md')))
+})
+
 test('branch names, web and compare URLs', () => {
   assert.equal(newBranchName('teamctx/', 'alice', new Date('2026-12-02T09:05:00Z')), 'teamctx/alice-20261202-0905')
   assert.equal(webUrl('git@github.com:acme/app.git'), 'https://github.com/acme/app')

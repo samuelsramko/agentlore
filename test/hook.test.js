@@ -122,21 +122,34 @@ test('drift conflicts from conflictsForSession go into additionalContext, next t
   /** @param {(root: string, config: any) => any} fn */
   const drift = (fn) => async () => ({ conflictsForSession: fn })
 
-  const ctx = contextOf(await sessionStart(root, { loadDrift: drift(() => [conflict, 'a second conflict']) }))
-  assert.equal(ctx, `${CONFLICT_HEADER}\n- ${conflict.message}\n- a second conflict`)
+  // every conflict line starts with "teamctx:" (not doubled), at most 3 of them
+  const ctx = contextOf(await sessionStart(root, { loadDrift: drift(() => [conflict, 'teamctx: already prefixed', 'third', 'fourth']) }))
+  assert.equal(ctx, `${CONFLICT_HEADER}\nteamctx: ${conflict.message}\nteamctx: already prefixed\nteamctx: third`)
 
   writeFileSync(join(root, '.teamctx', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\n')
   const both = contextOf(await sessionStart(root, { loadDrift: drift(async () => ['use npm conflicts with use pnpm']) }))
   assert.ok(both.startsWith(`${STALE_HEADER}\n# Team context\n`))
-  assert.ok(both.endsWith(`\n\n${CONFLICT_HEADER}\n- use npm conflicts with use pnpm`))
+  assert.ok(both.endsWith(`\n\n${CONFLICT_HEADER}\nteamctx: use npm conflicts with use pnpm`))
   rmSync(join(root, '.teamctx', 'rules', 'small-prs.md'))
 
   assert.equal(await sessionStart(root, { loadDrift: drift(() => []) }), '')
   assert.equal(await sessionStart(root, { loadDrift: async () => { throw new Error('missing') } }), '')
-  assert.equal(await sessionStart(root, { loadDrift: async () => ({ run: async () => 2 }) }), '') // the placeholder module
+  assert.equal(await sessionStart(root, { loadDrift: async () => ({ run: async () => 2 }) }), '') // no conflictsForSession export
   assert.equal(await sessionStart(root, { loadDrift: drift(() => { throw new Error('boom') }) }), '')
   const late = drift(() => new Promise((r) => setTimeout(() => r(['late']), 2000).unref()))
   assert.equal(await sessionStart(root, { deadline: Date.now() + 100, loadDrift: late }), '')
+})
+
+test('hook session-start reports a real drift conflict from CLAUDE.local.md', () => {
+  const { root } = makeRepo(base, { remote: false })
+  writeFileSync(join(root, 'CLAUDE.local.md'), 'Always use npm when installing packages.\n')
+  const r = cli(['hook', 'session-start'], { cwd: root, input: JSON.stringify({ cwd: root, hook_event_name: 'SessionStart', source: 'startup' }) })
+  assert.equal(r.status, 0)
+  assert.equal(r.stderr, '')
+  assert.ok(r.ms < 1500, `took ${r.ms} ms`)
+  const lines = contextOf(r.stdout).split('\n')
+  assert.equal(lines[0], CONFLICT_HEADER)
+  assert.match(lines[1], /^teamctx: CLAUDE\.local\.md:1 ".*" contradicts team rule "Use pnpm, not npm" \(\.teamctx\/rules\/use-pnpm\.md\)$/)
 })
 
 test('session-start installs the git post-commit hook when enabled, chains the old one, and removes it when disabled', async () => {

@@ -11,6 +11,8 @@ git commit     ──> .git/hooks/post-commit       (optional; same background r
 
 Every hook exits 0, prints nothing on stderr, never blocks a session, and never touches your working tree or current branch.
 
+Loop guards: `hook` and `background` exit at once when `TEAMCTX_NESTED` is set (the transcript extractor sets it for its nested `claude -p`), and `hook` also when `TEAMCTX_BACKGROUND` is set (everything the background run starts inherits it). teamctx's own commits run with git hooks disabled.
+
 ## What init installs
 
 `init` merges these entries into `.claude/settings.json` (shared with the team, committed):
@@ -34,7 +36,7 @@ It does not write to the working tree. It checks whether the generated files (CL
 {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"teamctx: the team context below is newer than your local CLAUDE.md\n# Team context\n..."}}
 ```
 
-The block is capped to `budget.maxLines`. Conflicts between your local instructions (CLAUDE.local.md, memory, local Cursor rules) and team rules, found by `teamctx drift`, go into the same `additionalContext` after a "teamctx: your local instructions conflict with team rules" line. When everything is current and nothing conflicts, the hook prints nothing. It finishes well within 1.5 s; a slow conflict check is skipped rather than waited for.
+The block is capped to `budget.maxLines`. Conflicts between your local instructions (CLAUDE.local.md, memory, local Cursor rules) and team rules, found by `teamctx drift` (`conflictsForSession`), go into the same `additionalContext`: a "teamctx: your local instructions conflict with team rules" line, then up to 3 conflicts, each prefixed with `teamctx: `, for example `teamctx: CLAUDE.local.md:1 "Always use npm" contradicts team rule "Use pnpm, not npm" (.teamctx/rules/use-pnpm.md)`. When everything is current and nothing conflicts, the hook prints nothing. It finishes well within 1.5 s; a slow conflict check is skipped rather than waited for.
 
 Run `npx teamctx compile` when you want the files on disk updated.
 

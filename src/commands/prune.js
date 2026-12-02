@@ -157,6 +157,60 @@ export function pruneInPlace(root, config, r) {
   return { deleted, compiled }
 }
 
+/** PR body for `prune --pr`: ids and paths only. @param {Array<{ id: string, file: string, reason: string }>} deleted */
+export function prunePrBody(deleted) {
+  return [
+    `\`teamctx prune --pr\` deletes ${plural(deleted.length, 'expired or duplicate rule')} from \`.teamctx/\` and recompiles the agent instruction files.`,
+    '',
+    '| Rule | Why | File |',
+    '|---|---|---|',
+    ...deleted.map((d) => `| \`${d.id}\` | ${d.reason} | \`${d.file}\` |`),
+    '',
+    '**Merge = approve.** To keep a rule, restore its file in this PR (or renew its `expires`).',
+  ].join('\n')
+}
+
+/**
+ * --pr: deletes expired and duplicate rules on a branch and opens a PR, through the same temporary-worktree machinery
+ * as promote. The rules are judged on origin/<base>, not on the local checkout, which is never touched.
+ * @param {any} ctx @returns {Promise<number>}
+ */
+async function prunePr(ctx) {
+  const git = await import('../git.js')
+  const { loadConfig } = await import('../config.js')
+  const on = today()
+  const cfg = ctx.config?.promote || {}
+  const prefix = String(cfg.branchPrefix ?? 'teamctx/')
+  const gh = Boolean(git.originUrl(ctx.root)) && git.hasGh()
+  // An open prune PR is reused: its branch already has the earlier deletions, so only new ones are added.
+  const open = gh ? git.findOpenPr(ctx.root, prefix, 'prune') : null
+  /** @type {Array<{ id: string, file: string, reason: string }>} */
+  let deleted = []
+  const r = await git.withTempWorktree(ctx.root, ctx.config, git.newBranchName(prefix, 'prune'), (wt, info) => {
+    const wcfg = loadConfig(wt)
+    const report = pruneReport(wt, wcfg, { on })
+    if (!report.deletable) return null
+    deleted = pruneInPlace(wt, wcfg, report).deleted
+    if (!deleted.length) return null
+    const message = `teamctx: prune ${plural(deleted.length, 'rule')}`
+    return {
+      message,
+      title: info.open ? (w, base) => `teamctx: prune ${plural(git.countChanged(w, `refs/remotes/origin/${base}`, 'HEAD', ['.teamctx/rules']) || deleted.length, 'rule')}` : message,
+      body: prunePrBody(deleted),
+      comment: info.open ? prunePrBody(deleted) : undefined,
+    }
+  }, { open, gh, draft: cfg.draft !== false, labels: asList(cfg.labels).filter(Boolean) })
+  if (ctx.json) ctx.emit({ ...r, deleted })
+  if (r.status === 'error') { ctx.err(`teamctx prune: ${r.error}`); return 2 }
+  for (const d of deleted) ctx.out(`${'deleted'.padEnd(10)}  ${d.id} (${d.reason})`)
+  if (r.status === 'none') ctx.out('teamctx prune: nothing to delete')
+  else if (r.status === 'created') ctx.out(`teamctx prune: opened a PR deleting ${plural(deleted.length, 'rule')}: ${r.prUrl}`)
+  else if (r.status === 'updated') ctx.out(`teamctx prune: added ${plural(deleted.length, 'deletion')} to ${r.prUrl}`)
+  else if (r.status === 'pushed') ctx.out(`teamctx prune: pushed the branch ${r.branch}${r.compareUrl ? `; open a PR: ${r.compareUrl}` : ''}`)
+  else if (r.status === 'local') ctx.out(`teamctx prune: no origin remote; committed the deletions to the local branch ${r.branch}`)
+  return 0
+}
+
 /** @param {string[]} args @param {any} ctx @returns {Promise<number>} */
 export async function run(args, ctx) {
   const f = ctx.flags || {}
@@ -166,11 +220,8 @@ export async function run(args, ctx) {
   }
   const inPlace = Boolean(f['in-place'])
   const pr = Boolean(f.pr) || (Boolean(f.write) && !inPlace)
-  if (pr) {
-    ctx.err('teamctx prune --pr needs the promote feature, which this version does not have yet.')
-    ctx.err('Run teamctx prune --write --in-place, then commit the deletions and open a pull request.')
-    return 2
-  }
+  if (pr && inPlace) { ctx.err('teamctx prune: use either --pr or --in-place'); return 2 }
+  if (pr) return prunePr(ctx)
   const on = today()
   const report = pruneReport(ctx.root, ctx.config, { on })
   /** @type {Record<string, any>} */

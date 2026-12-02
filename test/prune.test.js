@@ -105,15 +105,18 @@ test('prune --write --in-place deletes expired and duplicate rules, keeps the hi
   assert.deepEqual(JSON.parse(again.stdout).deleted, [])
 })
 
-test('prune --pr and bare --write need the promote feature (exit 2, nothing deleted)', () => {
-  const root = repo()
+test('prune --pr never deletes from the checkout; --pr with --in-place is a usage error', () => {
+  const root = repo() // not a real git repo: the branch machinery fails, cleanly
   for (const args of [['--pr'], ['--write'], ['--write', '--pr']]) {
     const r = cli(root, args)
     assert.equal(r.status, 2)
-    assert.match(r.stderr, /needs the promote feature/)
+    assert.match(r.stderr, /^teamctx prune: /)
   }
+  const both = cli(root, ['--pr', '--in-place'])
+  assert.equal(both.status, 2)
+  assert.match(both.stderr, /either --pr or --in-place/)
   assert.ok(existsSync(join(root, '.teamctx', 'rules', 'old-flag.md')))
-})
+}) // the full --pr flow (branch, PR, untouched checkout) is in promote.test.js
 
 /** Fake gh, first on PATH: logs its arguments and stdin, answers `issue list` from FAKE_GH_LIST. */
 function fakeGh() {

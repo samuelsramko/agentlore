@@ -1,8 +1,9 @@
 # teamctx compile
 
 Writes the team's rules and decisions from `.teamctx/` into every configured agent's instruction file. You rarely run it
-by hand: `init` runs it once, the `session-start` hook recompiles silently when the files are out of date, `promote`
-compiles inside its pull request, and CI runs `compile --check`.
+by hand: `init` runs it once, `promote` compiles inside its pull request, and CI runs `compile --check`. When the files
+are out of date locally, the `session-start` hook does not rewrite them; it gives the agent the fresh block instead
+(see hooks.md), so run `compile` when you want the files on disk updated.
 
 ## Usage
 

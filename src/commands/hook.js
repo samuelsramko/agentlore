@@ -185,7 +185,10 @@ export async function sessionStart(root, opts = {}) {
   } catch {}
   try { await syncPostCommitHook(root, config.hooks?.gitPostCommit === true) } catch {}
   const conflicts = await driftConflicts(root, config, opts.loadDrift || (() => import('./drift.js')), deadline)
-  if (conflicts.length) parts.push([CONFLICT_HEADER, ...conflicts.slice(0, 5).map((c) => `- ${c.slice(0, 240)}`)].join('\n'))
+  if (conflicts.length) {
+    const lines = conflicts.slice(0, 3).map((c) => (/^teamctx:/.test(c) ? c : `teamctx: ${c}`).slice(0, 260))
+    parts.push([CONFLICT_HEADER, ...lines].join('\n'))
+  }
   if (!parts.length) return ''
   return JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') } })
 }

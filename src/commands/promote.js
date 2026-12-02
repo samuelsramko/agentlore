@@ -1,16 +1,15 @@
 // teamctx promote: turns inbox candidates into a branch and a draft PR without touching the user's checkout. See SPEC.md "Promote".
-import { readdirSync } from 'node:fs'
+// The branch/worktree/PR machinery lives in src/git.js (withTempWorktree), shared with `prune --pr`.
 import { join, relative } from 'node:path'
 import { parseArgs } from '../cli.js'
-import { compile } from '../compile.js'
-import { DEFAULTS, loadConfig } from '../config.js'
+import { DEFAULTS } from '../config.js'
 import { stringify } from '../frontmatter.js'
 import * as git from '../git.js'
 import { acquireLock, listCandidates, loadState, releaseLock, removeCandidates, saveState } from '../inbox.js'
 import { asList, loadDecisions, loadRules, nextDecisionNumber, writeDecision, writeRule } from '../model.js'
-import { decisionsDir, rulesDir, stateDir } from '../paths.js'
+import { decisionsDir, rulesDir } from '../paths.js'
 import { scrub } from '../scrub.js'
-import { fingerprint, nowIso, run as exec, similarity, slugify, today, which, writeFileAtomic } from '../util.js'
+import { fingerprint, nowIso, similarity, slugify, today, writeFileAtomic } from '../util.js'
 
 /**
  * @typedef {import('../inbox.js').Candidate} Candidate
@@ -27,7 +26,6 @@ const SIMILAR = 0.8
 export const MAX_PER_PR = 15
 const LEARNING_PATHS = ['.teamctx/rules', '.teamctx/decisions']
 const ERROR_BACKOFF_MS = 60 * 60_000
-const GH_ENV = { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1' }
 
 /** @param {any} s */
 const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim()
@@ -85,17 +83,6 @@ export function rankCandidates(dir, candidates, fallbackAuthor) {
     fresh.push({ c, seen })
   }
   return { known, fresh: rank(fresh) }
-}
-
-const WAITING = /<!-- teamctx:waiting -->[\s\S]*?<!-- \/teamctx:waiting -->/
-
-/** The PR body line about learnings left in the inbox (between markers, so a later run can update it). @param {number} waiting @param {number} max @param {string} author */
-export function waitingLine(waiting, max, author) {
-  const text = waiting > 0
-    ? `**${waiting} more ${waiting === 1 ? 'learning is' : 'learnings are'} waiting** in ${author}'s inbox. ` +
-      `A teamctx PR holds at most ${max} (\`promote.maxPerPr\`); the rest come in the next PR once this one is merged or closed.`
-    : `Nothing else is waiting in ${author}'s inbox.`
-  return `<!-- teamctx:waiting -->${text}<!-- /teamctx:waiting -->`
 }
 
 /**
@@ -163,11 +150,8 @@ export function applyCandidates(dir, candidates, fallbackAuthor, opts = {}) {
   return items
 }
 
-/** `<prefix><author-slug>-<YYYYMMDD-HHmm>` (UTC). @param {string} prefix @param {string} slug @param {Date} [at] */
-export function newBranchName(prefix, slug, at = new Date()) {
-  const s = at.toISOString()
-  return `${prefix}${slug}-${s.slice(0, 4)}${s.slice(5, 7)}${s.slice(8, 10)}-${s.slice(11, 13)}${s.slice(14, 16)}`
-}
+/** Kept for callers of the earlier API; the implementation lives in src/git.js. */
+export const newBranchName = git.newBranchName
 
 /** @param {string} s */
 const cell = (s) => oneLine(s).replace(/\|/g, '\\|')
@@ -184,6 +168,17 @@ export function itemsTable(items) {
   const rows = items.filter((i) => i.action !== 'known')
     .map((i) => `| ${change(i)} | ${cell(i.title)}<br>\`${i.file}\` | ${cell(i.tool) || '-'} | ${cell(i.source) || '-'} |`)
   return ['| Change | Item | Origin tool | Source |', '|---|---|---|---|', ...rows].join('\n')
+}
+
+const WAITING = /<!-- teamctx:waiting -->[\s\S]*?<!-- \/teamctx:waiting -->/
+
+/** The PR body line about learnings left in the inbox (between markers, so a later run can update it). @param {number} waiting @param {number} max @param {string} author */
+export function waitingLine(waiting, max, author) {
+  const text = waiting > 0
+    ? `**${waiting} more ${waiting === 1 ? 'learning is' : 'learnings are'} waiting** in ${author}'s inbox. ` +
+      `A teamctx PR holds at most ${max} (\`promote.maxPerPr\`); the rest come in the next PR once this one is merged or closed.`
+    : `Nothing else is waiting in ${author}'s inbox.`
+  return `<!-- teamctx:waiting -->${text}<!-- /teamctx:waiting -->`
 }
 
 /** @param {Item[]} items @param {string} author @param {any} cfg @param {number} [waiting] */
@@ -208,70 +203,6 @@ export function prBody(items, author, cfg, waiting = 0) {
   ].join('\n')
 }
 
-/** @param {string[]} args @param {string} cwd */
-const gh = (args, cwd) => exec('gh', args, { cwd, timeout: 60_000, env: GH_ENV })
-
-/** @param {string} s */
-const urlIn = (s) => (String(s).match(/https?:\/\/\S+/g) || []).pop() || ''
-
-/** @param {string} s */
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/**
- * This author's open teamctx PR, if any (`gh pr list --author @me`, filtered by the branch pattern).
- * @param {string} root @param {string} prefix @param {string} slug @returns {{ url: string, branch: string } | null}
- */
-export function findOpenPr(root, prefix, slug) {
-  const r = gh(['pr', 'list', '--state', 'open', '--author', '@me', '--json', 'number,url,headRefName', '--limit', '100'], root)
-  if (r.code !== 0) return null
-  let list
-  try { list = JSON.parse(r.stdout) } catch { return null }
-  const re = new RegExp(`^${escapeRe(prefix)}${escapeRe(slug)}-\\d{8}-\\d{4}(-\\d+)?$`)
-  const pr = (Array.isArray(list) ? list : []).find((p) => p && typeof p.headRefName === 'string' && re.test(p.headRefName) && p.url)
-  return pr ? { url: String(pr.url), branch: pr.headRefName } : null
-}
-
-/** @param {string} root @param {string} branch @returns {string} */
-function prForBranch(root, branch) {
-  const r = gh(['pr', 'list', '--state', 'open', '--head', branch, '--json', 'url', '--limit', '1'], root)
-  try { return r.code === 0 ? String(JSON.parse(r.stdout)[0]?.url || '') : '' } catch { return '' }
-}
-
-/**
- * `gh pr create`. Labels are created first (`gh label create --force`, failure ignored) because `--label` fails on a
- * missing label; if the create still fails it is retried once without labels, and once more without `--draft` when the
- * repository does not support draft PRs.
- * @param {string} root @param {{ branch: string, base: string, title: string, body: string, draft: boolean, labels: string[] }} o
- * @returns {{ url: string, error: string }}
- */
-export function createPr(root, o) {
-  for (const l of o.labels) gh(['label', 'create', l, '--color', '5319e7', '--description', 'Shared agent context from teamctx', '--force'], root)
-  const core = ['pr', 'create', '--head', o.branch, '--base', o.base, '--title', o.title, '--body', o.body]
-  const draft = o.draft ? ['--draft'] : []
-  const attempts = [[...core, ...draft, ...o.labels.flatMap((l) => ['--label', l])]]
-  if (o.labels.length) attempts.push([...core, ...draft])
-  let error = ''
-  for (let n = 0; n < attempts.length; n++) {
-    if (n > 0) { const existing = prForBranch(root, o.branch); if (existing) return { url: existing, error: '' } }
-    const r = gh(attempts[n], root)
-    const url = urlIn(r.stdout)
-    if (r.code === 0 && url) return { url, error: '' }
-    error = git.firstLine(r.stderr) || `gh exited ${r.code}`
-    if (r.code === 127 || /auth|logged in|login/i.test(error)) break
-    if (n === attempts.length - 1 && draft.length && /draft/i.test(error)) attempts.push(core)
-  }
-  return { url: '', error }
-}
-
-/** Files compile generates (safe to take from base and regenerate when a merge conflicts on them). @param {string} path */
-const isGenerated = (path) =>
-  /^(CLAUDE\.md|AGENTS\.md|\.github\/copilot-instructions\.md|\.cursor\/rules\/teamctx[^/]*\.mdc|\.windsurf\/rules\/teamctx\.md)$/.test(path)
-
-/** Removes worktrees left behind by an interrupted run. @param {string} root @param {string} sdir */
-function cleanupWorktrees(root, sdir) {
-  try { for (const f of readdirSync(sdir)) if (f.startsWith('wt-')) git.worktreeRemove(root, join(sdir, f)) } catch {}
-}
-
 /**
  * Drops promoted candidates from the inbox and records them in the state.
  * @param {string} root @param {string[]} fps @param {{ prUrl?: string, branch?: string, compareUrl?: string }} out
@@ -293,7 +224,7 @@ function finish(root, fps, out) {
 }
 
 /**
- * The promote machinery. Expected failures come back as `status: 'error'`, never as exceptions.
+ * The promote flow. Expected failures come back as `status: 'error'`, never as exceptions.
  * The caller holds the lock (see `run` and the background command).
  * @param {string} root @param {any} config @param {{ auto?: boolean, dryRun?: boolean }} [opts]
  * @returns {Promise<PromoteResult>}
@@ -334,22 +265,22 @@ export async function promote(root, config, opts = {}) {
   const slug = slugify(author, 30)
   const prefix = String(cfg.branchPrefix ?? 'teamctx/')
   const remote = git.originUrl(root)
-  const hasGh = Boolean(remote && which('gh'))
+  const hasGh = Boolean(remote && git.hasGh())
   res.author = author
   if (auto && !remote) return skip('no origin remote')
   if (auto && !hasGh) return skip('gh not found')
-  let base = git.defaultBranch(root, config)
-  let open = hasGh ? findOpenPr(root, prefix, slug) : null
+  const open = hasGh ? git.findOpenPr(root, prefix, slug) : null
 
   if (dryRun) {
     // Planned against your checkout, without fetching; an open PR is counted from the local remote-tracking refs.
+    const base = git.defaultBranch(root, config)
     const inPr = open && git.revParse(root, `refs/remotes/origin/${open.branch}`)
       ? git.countChanged(root, `refs/remotes/origin/${base}`, `refs/remotes/origin/${open.branch}`, LEARNING_PATHS) : 0
     const { known, fresh } = rankCandidates(root, candidates, author)
     const chosen = fresh.slice(0, Math.max(0, maxPerPr - inPr)).map((e) => e.c)
     return {
       ...res, status: 'dry-run', base, reused: Boolean(open), prUrl: open?.url || '', inPr,
-      waiting: fresh.length - chosen.length, branch: open?.branch || newBranchName(prefix, slug),
+      waiting: fresh.length - chosen.length, branch: open?.branch || git.newBranchName(prefix, slug),
       items: [...applyCandidates(root, chosen, author, { write: false }), ...applyCandidates(root, known, author, { write: false })],
       reason: !remote ? 'no origin remote: a local branch would be created' : hasGh ? '' : 'gh not found: the branch would be pushed and a compare URL printed',
     }
@@ -361,105 +292,55 @@ export async function promote(root, config, opts = {}) {
     return { ...res, status: 'error', error }
   }
 
-  const sdir = stateDir(root)
-  cleanupWorktrees(root, sdir)
-  let start = ''
-  if (remote) {
-    const f = git.fetchBranch(root, base)
-    if (f.code !== 0) {
-      const head = git.remoteHead(root)
-      if (head && head !== base && git.fetchBranch(root, head).code === 0) base = head
-      else return fail(`could not fetch origin/${base}: ${git.firstLine(f.stderr)}`)
+  const prepared = git.fetchBase(root, config, open)
+  if (prepared.error) return fail(prepared.error)
+  res.base = prepared.base
+  if (prepared.open) {
+    // One open teamctx PR per author, holding at most maxPerPr learnings: a full PR gets nothing more.
+    res.inPr = git.countChanged(root, `refs/remotes/origin/${prepared.base}`, prepared.start, LEARNING_PATHS)
+    if (res.inPr >= maxPerPr) {
+      if (auto) saveState(root, /** @type {any} */ ({ ...loadState(root), prFullAt: nowIso() }))
+      return { ...res, status: 'full', prUrl: prepared.open.url, branch: prepared.open.branch, reused: true, waiting: candidates.length }
     }
-    start = `refs/remotes/origin/${base}`
-    if (open) {
-      if (git.fetchBranch(root, open.branch).code === 0) start = `refs/remotes/origin/${open.branch}`
-      else open = null
-    }
-    if (open) {
-      // One open teamctx PR per author, holding at most maxPerPr learnings: a full PR gets nothing more.
-      res.inPr = git.countChanged(root, `refs/remotes/origin/${base}`, start, LEARNING_PATHS)
-      if (res.inPr >= maxPerPr) {
-        if (auto) saveState(root, /** @type {any} */ ({ ...loadState(root), prFullAt: nowIso() }))
-        return { ...res, status: 'full', base, prUrl: open.url, branch: open.branch, reused: true, waiting: candidates.length }
-      }
-    }
-  } else {
-    start = git.revParse(root, `refs/heads/${base}`) ? `refs/heads/${base}` : 'HEAD'
-  }
-  res.base = base
-  if (!git.fileExistsAt(root, start, '.teamctx/config.json')) {
-    return fail(`teamctx is not set up on ${remote ? 'origin/' : ''}${base} yet: commit .teamctx/ and push it first`)
   }
 
-  const wt = join(sdir, `wt-${Date.now()}-${process.pid}`)
-  try {
-    const added = git.worktreeAdd(root, wt, start)
-    if (added.code !== 0) return fail(`git worktree add failed: ${git.firstLine(added.stderr)}`)
-    // Bring the open PR up to date with base, so another merged teamctx PR does not leave its generated blocks conflicting.
-    if (open) git.mergeInto(wt, `refs/remotes/origin/${base}`, isGenerated, `teamctx: merge ${base}`, { sign: !auto })
-
+  /** @type {Candidate[]} */
+  let chosen = []
+  /** @type {Candidate[]} */
+  let known = []
+  const wt = await git.withTempWorktree(root, config, git.newBranchName(prefix, slug), (dir, info) => {
     // Pick at most the room left in this PR; known learnings just leave the inbox; the rest wait for the next run.
-    const { known, fresh } = rankCandidates(wt, candidates, author)
-    const chosen = fresh.slice(0, Math.max(0, maxPerPr - res.inPr)).map((e) => e.c)
-    res.waiting = fresh.length - chosen.length
-    const knownItems = applyCandidates(wt, known, author, { write: false })
-    const items = applyCandidates(wt, chosen, author, { write: true })
-    res.items = [...items, ...knownItems]
-    const fps = [...chosen, ...known].map((c) => c.fingerprint)
-    const changed = items.filter((i) => i.action !== 'known')
-    if (!changed.length) {
-      finish(root, fps, {})
-      return { ...res, status: chosen.length || !res.waiting ? 'known' : 'full', prUrl: open?.url || '' }
+    const ranked = rankCandidates(dir, candidates, author)
+    known = ranked.known
+    chosen = ranked.fresh.slice(0, Math.max(0, maxPerPr - res.inPr)).map((e) => e.c)
+    res.waiting = ranked.fresh.length - chosen.length
+    const items = applyCandidates(dir, chosen, author, { write: true })
+    res.items = [...items, ...applyCandidates(dir, known, author, { write: false })]
+    const changed = items.filter((i) => i.action !== 'known').length
+    if (!changed) return null
+    const message = `teamctx: ${learnings(changed)} from ${author}`
+    if (!info.open) return { message, title: message, body: prBody(items, author, { ...cfg, maxPerPr }, res.waiting) }
+    const full = res.waiting ? `\n\n${res.waiting} more waiting in the inbox: this PR is full (\`promote.maxPerPr\` = ${maxPerPr}).` : ''
+    return {
+      message,
+      title: (w, base) => {
+        res.inPr = git.countChanged(w, `refs/remotes/origin/${base}`, 'HEAD', LEARNING_PATHS) || res.inPr + changed
+        return `teamctx: ${learnings(res.inPr)} from ${author}`
+      },
+      body: '',
+      comment: `teamctx added ${learnings(changed)}:\n\n${itemsTable(items)}${full}\n\nMerge = approve. Edit or delete files in this PR to change them.`,
+      updateBody: (body) => body.replace(WAITING, waitingLine(res.waiting, maxPerPr, author)),
     }
+  }, { prepared, sign: !auto, draft: cfg.draft !== false, labels: asList(cfg.labels).filter(Boolean), gh: hasGh })
 
-    const compiled = compile(wt, loadConfig(wt))
-    const message = `teamctx: ${learnings(changed.length)} from ${author}`
-    const c = git.commit(wt, ['.teamctx', ...compiled.written], message, { sign: !auto })
-    if (c.code !== 0) return fail(`git commit failed: ${git.firstLine(c.stderr)}`)
-
-    if (!remote) {
-      const branch = newBranchName(prefix, slug)
-      const b = git.createBranch(root, branch, git.revParse(wt, 'HEAD'))
-      if (b.code !== 0) return fail(`git branch failed: ${git.firstLine(b.stderr)}`)
-      finish(root, fps, { branch })
-      return { ...res, status: 'local', branch }
-    }
-
-    let branch = open ? open.branch : newBranchName(prefix, slug)
-    let p = git.push(wt, branch)
-    if (p.code !== 0 && !open) { branch = `${branch}-2`; p = git.push(wt, branch) }
-    if (p.code !== 0) return fail(`git push failed: ${git.firstLine(p.stderr)}`)
-    res.branch = branch
-
-    if (open) {
-      const total = git.countChanged(wt, `refs/remotes/origin/${base}`, 'HEAD', LEARNING_PATHS) || changed.length
-      const edit = ['pr', 'edit', open.url, '--title', `teamctx: ${learnings(total)} from ${author}`]
-      const view = gh(['pr', 'view', open.url, '--json', 'body'], root)
-      let body = ''
-      try { body = String(JSON.parse(view.stdout).body ?? '') } catch {}
-      if (view.code === 0 && WAITING.test(body)) edit.push('--body', body.replace(WAITING, waitingLine(res.waiting, maxPerPr, author)))
-      gh(edit, root)
-      const waitingNote = res.waiting ? `\n\n${res.waiting} more waiting in the inbox: this PR is full (\`promote.maxPerPr\` = ${maxPerPr}).` : ''
-      gh(['pr', 'comment', open.url, '--body',
-        `teamctx added ${learnings(changed.length)}:\n\n${itemsTable(items)}${waitingNote}\n\nMerge = approve. Edit or delete files in this PR to change them.`], root)
-      finish(root, fps, { prUrl: open.url, branch })
-      return { ...res, status: 'updated', prUrl: open.url, reused: true, inPr: total }
-    }
-    if (hasGh) {
-      const pr = createPr(root, {
-        branch, base, title: message, body: prBody(items, author, { ...cfg, maxPerPr }, res.waiting),
-        draft: cfg.draft !== false, labels: asList(cfg.labels).filter(Boolean),
-      })
-      if (pr.url) { finish(root, fps, { prUrl: pr.url, branch }); return { ...res, status: 'created', prUrl: pr.url } }
-      res.error = `gh pr create failed: ${pr.error}`
-    }
-    const compare = git.compareUrl(remote, base, branch)
-    finish(root, fps, { compareUrl: compare, branch })
-    return { ...res, status: 'pushed', compareUrl: compare }
-  } finally {
-    git.worktreeRemove(root, wt)
+  if (wt.status === 'error') return fail(wt.error)
+  const fps = [...chosen, ...known].map((c) => c.fingerprint)
+  if (wt.status === 'none') {
+    finish(root, fps, {})
+    return { ...res, status: chosen.length || !res.waiting ? 'known' : 'full', prUrl: prepared.open?.url || '' }
   }
+  finish(root, fps, { prUrl: wt.prUrl, branch: wt.branch, compareUrl: wt.compareUrl })
+  return { ...res, status: wt.status, branch: wt.branch, prUrl: wt.prUrl, compareUrl: wt.compareUrl, reused: wt.reused, error: wt.error }
 }
 
 /** @param {PromoteResult} r @param {(line: string) => void} out @param {(line: string) => void} err */

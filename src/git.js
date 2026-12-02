@@ -1,8 +1,13 @@
-// Small helpers over `git` for promote, hooks and status. Every function returns a value or an exit code; nothing throws.
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
+// Helpers over `git` and `gh` for promote, prune, hooks and status, plus the shared "change .teamctx/ on a branch and
+// open a PR" machinery (withTempWorktree). Every function returns a value or an exit code; nothing throws for
+// expected failures, and nothing here touches the user's working tree, index or current branch.
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { devNull } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { run } from './util.js'
+import { compile } from './compile.js'
+import { loadConfig } from './config.js'
+import { stateDir } from './paths.js'
+import { run, which } from './util.js'
 
 /** Never prompt for credentials, never download LFS objects into a temporary worktree. */
 const ENV = { GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', GIT_OPTIONAL_LOCKS: '0' }
@@ -165,4 +170,209 @@ export function compareUrl(remote, base, branch) {
   if (!web) return ''
   if (/gitlab/i.test(web)) return `${web}/-/merge_requests/new?merge_request[source_branch]=${encodeURIComponent(branch)}&merge_request[target_branch]=${encodeURIComponent(base)}`
   return `${web}/compare/${base}...${branch}?expand=1`
+}
+
+// --- gh -------------------------------------------------------------------------------------------------------------
+
+const GH_ENV = { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1' }
+
+/** Runs gh without prompts. @param {string[]} args @param {string} cwd */
+export const gh = (args, cwd) => run('gh', args, { cwd, timeout: 60_000, env: GH_ENV })
+
+/** True when the gh CLI is on PATH. */
+export const hasGh = () => Boolean(which('gh'))
+
+/** @param {string} s */
+const urlIn = (s) => (String(s).match(/https?:\/\/\S+/g) || []).pop() || ''
+
+/** @param {string} s */
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** `<prefix><slug>-<YYYYMMDD-HHmm>` (UTC). @param {string} prefix @param {string} slug @param {Date} [at] */
+export function newBranchName(prefix, slug, at = new Date()) {
+  const s = at.toISOString()
+  return `${prefix}${slug}-${s.slice(0, 4)}${s.slice(5, 7)}${s.slice(8, 10)}-${s.slice(11, 13)}${s.slice(14, 16)}`
+}
+
+/**
+ * The open PR of the gh user whose branch is `<prefix><slug>-<YYYYMMDD-HHmm>`, if any.
+ * @param {string} root @param {string} prefix @param {string} slug @returns {{ url: string, branch: string } | null}
+ */
+export function findOpenPr(root, prefix, slug) {
+  const r = gh(['pr', 'list', '--state', 'open', '--author', '@me', '--json', 'number,url,headRefName', '--limit', '100'], root)
+  if (r.code !== 0) return null
+  let list
+  try { list = JSON.parse(r.stdout) } catch { return null }
+  const re = new RegExp(`^${escapeRe(prefix)}${escapeRe(slug)}-\\d{8}-\\d{4}(-\\d+)?$`)
+  const pr = (Array.isArray(list) ? list : []).find((p) => p && typeof p.headRefName === 'string' && re.test(p.headRefName) && p.url)
+  return pr ? { url: String(pr.url), branch: pr.headRefName } : null
+}
+
+/** @param {string} root @param {string} branch @returns {string} */
+function prForBranch(root, branch) {
+  const r = gh(['pr', 'list', '--state', 'open', '--head', branch, '--json', 'url', '--limit', '1'], root)
+  try { return r.code === 0 ? String(JSON.parse(r.stdout)[0]?.url || '') : '' } catch { return '' }
+}
+
+/**
+ * `gh pr create`. Labels are created first (`gh label create --force`, failure ignored) because `--label` fails on a
+ * missing label; if the create still fails it is retried once without labels, and once more without `--draft` when the
+ * repository does not support draft PRs.
+ * @param {string} root @param {{ branch: string, base: string, title: string, body: string, draft: boolean, labels: string[] }} o
+ * @returns {{ url: string, error: string }}
+ */
+export function createPr(root, o) {
+  for (const l of o.labels) gh(['label', 'create', l, '--color', '5319e7', '--description', 'Shared agent context from teamctx', '--force'], root)
+  const core = ['pr', 'create', '--head', o.branch, '--base', o.base, '--title', o.title, '--body', o.body]
+  const draft = o.draft ? ['--draft'] : []
+  const attempts = [[...core, ...draft, ...o.labels.flatMap((l) => ['--label', l])]]
+  if (o.labels.length) attempts.push([...core, ...draft])
+  let error = ''
+  for (let n = 0; n < attempts.length; n++) {
+    if (n > 0) { const existing = prForBranch(root, o.branch); if (existing) return { url: existing, error: '' } }
+    const r = gh(attempts[n], root)
+    const url = urlIn(r.stdout)
+    if (r.code === 0 && url) return { url, error: '' }
+    error = firstLine(r.stderr) || `gh exited ${r.code}`
+    if (r.code === 127 || /auth|logged in|login/i.test(error)) break
+    if (n === attempts.length - 1 && draft.length && /draft/i.test(error)) attempts.push(core)
+  }
+  return { url: '', error }
+}
+
+/**
+ * @typedef {{ url: string, branch: string }} OpenPr
+ * @typedef {{ status: 'created'|'updated'|'pushed', prUrl: string, compareUrl: string, error: string }} PrResult
+ */
+
+/**
+ * Updates an open PR (new title, optionally a rewritten body and a comment) or opens a new one; without a working gh,
+ * returns the compare URL of the already pushed branch.
+ * @param {string} root
+ * @param {{ open: OpenPr | null, branch: string, base: string, remote: string, title: string, body: string, comment?: string,
+ *   updateBody?: (body: string) => string, draft: boolean, labels: string[], gh: boolean }} o
+ * @returns {PrResult}
+ */
+export function openOrUpdatePr(root, o) {
+  if (o.open) {
+    const edit = ['pr', 'edit', o.open.url, '--title', o.title]
+    if (o.updateBody) {
+      const view = gh(['pr', 'view', o.open.url, '--json', 'body'], root)
+      let body = null
+      try { if (view.code === 0) body = String(JSON.parse(view.stdout).body ?? '') } catch {}
+      if (body !== null) { const next = o.updateBody(body); if (next !== body) edit.push('--body', next) }
+    }
+    gh(edit, root)
+    if (o.comment) gh(['pr', 'comment', o.open.url, '--body', o.comment], root)
+    return { status: 'updated', prUrl: o.open.url, compareUrl: '', error: '' }
+  }
+  let error = ''
+  if (o.gh) {
+    const pr = createPr(root, { branch: o.branch, base: o.base, title: o.title, body: o.body, draft: o.draft, labels: o.labels })
+    if (pr.url) return { status: 'created', prUrl: pr.url, compareUrl: '', error: '' }
+    error = `gh pr create failed: ${pr.error}`
+  }
+  return { status: 'pushed', prUrl: '', compareUrl: compareUrl(o.remote, o.base, o.branch), error }
+}
+
+// --- the temporary worktree -------------------------------------------------------------------------------------
+
+/** Files compile generates: safe to take from base and regenerate when a merge conflicts on them. @param {string} path */
+export const isGenerated = (path) =>
+  /^(CLAUDE\.md|AGENTS\.md|\.github\/copilot-instructions\.md|\.cursor\/rules\/teamctx[^/]*\.mdc|\.windsurf\/rules\/teamctx\.md)$/.test(path)
+
+/** A worktree older than this is a leftover from a run that died (background runs stop after 9 minutes). */
+const STALE_WORKTREE_MS = 15 * 60_000
+
+/**
+ * @typedef {{ remote: string, base: string, start: string, open: OpenPr | null, error: string }} Prepared
+ */
+
+/**
+ * Fetches origin/<base> (config `promote.base`, falling back to origin/HEAD) and, when `open` is given, that PR's branch.
+ * `start` is the commit a worktree should start from. Without a remote, it is the local base branch (or HEAD).
+ * @param {string} root @param {any} config @param {OpenPr | null} [open]
+ * @returns {Prepared}
+ */
+export function fetchBase(root, config, open = null) {
+  const remote = originUrl(root)
+  let base = defaultBranch(root, config)
+  if (!remote) return { remote, base, start: revParse(root, `refs/heads/${base}`) ? `refs/heads/${base}` : 'HEAD', open: null, error: '' }
+  const f = fetchBranch(root, base)
+  if (f.code !== 0) {
+    const head = remoteHead(root)
+    if (head && head !== base && fetchBranch(root, head).code === 0) base = head
+    else return { remote, base, start: '', open: null, error: `could not fetch origin/${base}: ${firstLine(f.stderr)}` }
+  }
+  if (open && fetchBranch(root, open.branch).code === 0) return { remote, base, start: `refs/remotes/origin/${open.branch}`, open, error: '' }
+  return { remote, base, start: `refs/remotes/origin/${base}`, open: null, error: '' }
+}
+
+/**
+ * @typedef {{ message: string, title: string | ((wt: string, base: string) => string), body: string, comment?: string,
+ *   updateBody?: (body: string) => string }} Change
+ * @typedef {{ status: 'error'|'none'|'created'|'updated'|'pushed'|'local', base: string, branch: string, prUrl: string,
+ *   compareUrl: string, reused: boolean, error: string }} WorktreeResult
+ */
+
+/**
+ * Changes `.teamctx/` on a branch and opens or updates a PR, without touching the user's checkout:
+ * fetch the base, add a detached worktree under the state dir (at the open PR's branch merged with base, or at base),
+ * run `fn(wt)`, compile, commit, push to `branchName` (or the open PR's branch), then `openOrUpdatePr`.
+ * `fn` returns the commit message and PR texts, or null to stop without committing. Without an origin remote the
+ * commit goes to a local branch `branchName`. The worktree is removed in every case.
+ * @param {string} root @param {any} config @param {string} branchName
+ * @param {(wt: string, info: { base: string, open: OpenPr | null, remote: string }) => Promise<Change | null> | Change | null} fn
+ * @param {{ prepared?: Prepared, open?: OpenPr | null, sign?: boolean, draft?: boolean, labels?: string[], gh?: boolean }} [opts]
+ * @returns {Promise<WorktreeResult>}
+ */
+export async function withTempWorktree(root, config, branchName, fn, opts = {}) {
+  /** @type {WorktreeResult} */
+  const res = { status: 'error', base: '', branch: '', prUrl: '', compareUrl: '', reused: false, error: '' }
+  const prepared = opts.prepared || fetchBase(root, config, opts.open || null)
+  if (prepared.error) return { ...res, error: prepared.error }
+  const { remote, base, start, open } = prepared
+  res.base = base
+  if (!fileExistsAt(root, start, '.teamctx/config.json')) {
+    return { ...res, error: `teamctx is not set up on ${remote ? 'origin/' : ''}${base} yet: commit .teamctx/ and push it first` }
+  }
+  const sign = opts.sign !== false
+  const sdir = stateDir(root)
+  try {
+    for (const f of readdirSync(sdir)) {
+      const dir = join(sdir, f)
+      if (f.startsWith('wt-') && Date.now() - statSync(dir).mtimeMs > STALE_WORKTREE_MS) worktreeRemove(root, dir)
+    }
+  } catch {}
+  const wt = join(sdir, `wt-${Date.now()}-${process.pid}`)
+  try {
+    const added = worktreeAdd(root, wt, start)
+    if (added.code !== 0) return { ...res, error: `git worktree add failed: ${firstLine(added.stderr)}` }
+    // An open PR is first brought up to date with base, so another merged teamctx PR does not leave its generated
+    // blocks conflicting; any conflict outside generated files is left for the reviewer.
+    if (open) mergeInto(wt, `refs/remotes/origin/${base}`, isGenerated, `teamctx: merge ${base}`, { sign })
+    const change = await fn(wt, { base, open, remote })
+    if (!change) return { ...res, status: 'none' }
+    const compiled = compile(wt, loadConfig(wt))
+    const c = commit(wt, ['.teamctx', ...compiled.written], change.message, { sign })
+    if (c.code === 1) return { ...res, status: 'none' }
+    if (c.code !== 0) return { ...res, error: `git commit failed: ${firstLine(c.stderr)}` }
+    if (!remote) {
+      const b = createBranch(root, branchName, revParse(wt, 'HEAD'))
+      if (b.code !== 0) return { ...res, error: `git branch failed: ${firstLine(b.stderr)}` }
+      return { ...res, status: 'local', branch: branchName }
+    }
+    let branch = open ? open.branch : branchName
+    let p = push(wt, branch)
+    if (p.code !== 0 && !open) { branch = `${branchName}-2`; p = push(wt, branch) }
+    if (p.code !== 0) return { ...res, error: `git push failed: ${firstLine(p.stderr)}` }
+    const pr = openOrUpdatePr(root, {
+      open, branch, base, remote, title: typeof change.title === 'function' ? change.title(wt, base) : change.title,
+      body: change.body, comment: change.comment, updateBody: change.updateBody,
+      draft: opts.draft !== false, labels: opts.labels || [], gh: opts.gh ?? hasGh(),
+    })
+    return { ...res, ...pr, branch, reused: Boolean(open) }
+  } finally {
+    worktreeRemove(root, wt)
+  }
 }

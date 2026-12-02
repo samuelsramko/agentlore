@@ -25,8 +25,8 @@ Pending learnings alone do not fail: promote shares them automatically. `--json`
 
 ### Out-of-date generated files
 
-`compile --check` against the configured targets. The SessionStart hook recompiles silently, so this usually
-means the hook is not installed or you pulled new rules mid-session.
+`compile --check` against the configured targets. Usually this means you pulled new rules: the SessionStart hook
+then gives the agent the fresh team block without touching the files, and `teamctx compile` updates them on disk.
 
 Fix: `teamctx compile`.
 
