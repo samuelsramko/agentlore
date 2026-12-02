@@ -1,0 +1,36 @@
+{
+  "name": "teamctx",
+  "version": "0.1.0",
+  "description": "Team memory for coding agents: what each developer's agent learns becomes a reviewed, shared rule for everyone's agents. Git-native, zero dependencies, invisible after init.",
+  "type": "module",
+  "bin": {
+    "teamctx": "bin/teamctx.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "action",
+    "templates",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "claude-code",
+    "codex",
+    "cursor",
+    "copilot",
+    "agents",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "team",
+    "memory",
+    "rules"
+  ],
+  "license": "Apache-2.0"
+}
