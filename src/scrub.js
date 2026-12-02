@@ -42,6 +42,9 @@ export function scrub(text) {
     // Identifiers: words joined by - or _ (kebab, snake, SCREAMING_SNAKE), camelCase or PascalCase names.
     if (/^[A-Za-z][a-z0-9]*(?:[-_][A-Za-z0-9][a-z0-9]*)+$/.test(m) || /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(m)) return m
     if (/^(?:[A-Z]?[a-z]+)(?:[A-Z][a-z]+|\d{1,4})+$/.test(m)) return m
+    // Paths and file names (e.g. 20261201120000_add_ledger_entries, src/feature-v2-flags): mostly real words.
+    const parts = m.split(/[/_.-]+/).filter(Boolean)
+    if (parts.length >= 3 && parts.filter((p) => /^[A-Za-z]{3,}$/.test(p)).length * 2 >= parts.length) return m
     // A real token mixes letters and digits; pure words or pure hex-free text is not one.
     if (!/[0-9]/.test(m) || !/[A-Za-z]/.test(m)) return m
     if (entropy(m) < (m.length < 40 ? 4.0 : 3.7)) return m
