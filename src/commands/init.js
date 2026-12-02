@@ -280,7 +280,7 @@ export async function run(args, ctx) {
   if (settingsText !== null) put(SETTINGS, settingsText)
   // The workflow is GitHub Actions: skip it when origin lives elsewhere (GitLab, Bitbucket...), unless --ci forces it.
   const origin = exec('git', ['config', '--get', 'remote.origin.url'], { cwd: root, timeout: 5000 }).stdout.trim()
-  const onGitHub = !origin || /github\.com[:/]/i.test(origin)
+  const onGitHub = !/(gitlab|bitbucket|codeberg|gitea|forgejo|sr\.ht|dev\.azure\.com|visualstudio\.com)/i.test(origin)
   if (!flags['no-ci'] && (onGitHub || flags.ci)) put(WORKFLOW, planWorkflow(root, ver))
   else if (!flags['no-ci'] && !existsSync(join(root, WORKFLOW))) ctx.err('agentlore: origin is not on GitHub, so the CI workflow was skipped (use --ci to add it anyway)')
 
