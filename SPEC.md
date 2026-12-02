@@ -122,7 +122,8 @@ Order: global rules first (sorted by id), then scoped rules (sorted by scope the
     "base": "main",
     "branchPrefix": "teamctx/",
     "draft": true,
-    "labels": ["teamctx"]
+    "labels": ["teamctx"],
+    "maxPerPr": 15
   },
   "prune": { "expireDays": 180 },
   "hooks": { "gitPostCommit": false }
@@ -184,7 +185,10 @@ Turns inbox candidates into a branch + draft PR without touching the user's work
 2. `git fetch origin <base>`; `git worktree add <state>/wt-<ts> origin/<base> -b <branchPrefix><author-slug>-<YYYYMMDD-HHmm>`.
 3. For each candidate: if it matches an existing rule (same fingerprint or similarity >= 0.8), increment `seen`, add the author, update `updated`; else write a new rule (status `approved`, `seen: 1`) or decision (`status: proposed`, next number). Run compile in the worktree.
 4. Commit (`teamctx: <n> learnings from <author>`), push, `gh pr create --draft --label teamctx` with a body listing each item, its origin tool and source, and "merge = approve". If `gh` is missing, push the branch and print the compare URL.
-5. Remove the worktree; record promoted fingerprints, `lastPromote`, `openPr`. If an open teamctx PR from this author exists, push to that branch instead of opening a new one.
+5. Remove the worktree; record promoted fingerprints, `lastPromote`, `openPr`. If an open teamctx PR from this author exists, push to that branch instead of opening a new one (one open PR per author).
+6. Each PR holds at most `promote.maxPerPr` learnings (default 15), picked by `seen` across authors, then most recent, then shortest body; the rest stay in the inbox and the PR body says how many wait. A full open PR gets nothing more.
+
+`hook` and `background` exit 0 at once when `TEAMCTX_NESTED` is set (the nested `claude -p` of the transcript extractor).
 
 ## Hooks (`teamctx hook <event>`)
 
@@ -197,7 +201,7 @@ Claude Code hooks installed by `init` into `.claude/settings.json`:
 } }
 ```
 
-- `session-start` (sync, < 1.5 s): read the stdin payload (JSON; may be empty). If the compiled targets are out of date locally, compile them silently. Compute drift; only if there is a conflict between the user's local rules and a team rule, print `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"teamctx: ..."}}` (at most 3 lines). Otherwise print nothing.
+- `session-start` (sync, < 1.5 s): read the stdin payload (JSON; may be empty). Never write to the working tree. If the compiled targets are out of date locally (`compile --check`), put the freshly rendered team block (capped to `budget.maxLines`) into `additionalContext`, after the line "teamctx: the team context below is newer than your local CLAUDE.md". Conflicts from `drift.conflictsForSession` (at most 3, each prefixed `teamctx: `) go into the same `additionalContext`. Output: `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"..."}}`, or nothing when there is nothing to say.
 - `session-end` and `post-commit`: spawn a detached background process (`teamctx background --event <e> [--transcript <path>]`, stdio ignored, unref) and return immediately. The background process takes the lock, runs capture, then promote with `--auto`, appends to `log.jsonl`, releases the lock.
 - Every hook path catches all errors and exits 0.
 

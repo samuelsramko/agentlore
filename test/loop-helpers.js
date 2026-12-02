@@ -1,0 +1,156 @@
+// Fixtures for the promote and hook tests: an isolated HOME/git config, a fake `gh`, and a repo with a bare origin.
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { compile } from '../src/compile.js'
+import { loadConfig } from '../src/config.js'
+import { fingerprint } from '../src/util.js'
+
+export const BIN = fileURLToPath(new URL('../bin/teamctx.js', import.meta.url))
+
+// Records each call to $FAKE_GH_LOG; `pr create` stores the PR in $FAKE_GH_STATE and prints its URL; `pr list` prints them.
+const FAKE_GH = `#!NODE
+const fs = require('fs')
+const args = process.argv.slice(2)
+fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(args) + '\\n')
+const file = process.env.FAKE_GH_STATE
+const prs = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : []
+const val = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined }
+if (args[0] === 'pr' && (args[1] === 'create' || args[1] === 'list') && process.env.FAKE_GH_FAIL) {
+  process.stderr.write('HTTP 401: Bad credentials\\n'); process.exit(1)
+}
+if (args[0] === 'pr' && args[1] === 'create' && process.env.FAKE_GH_NO_LABEL && args.includes('--label')) {
+  process.stderr.write("could not add label: 'teamctx' not found\\n"); process.exit(1)
+}
+if (args[0] === 'pr' && args[1] === 'create') {
+  const pr = { number: prs.length + 1, url: 'https://github.com/acme/app/pull/' + (prs.length + 1), headRefName: val('--head'), title: val('--title'), body: val('--body') }
+  prs.push(pr)
+  fs.writeFileSync(file, JSON.stringify(prs))
+  process.stdout.write(pr.url + '\\n')
+} else if (args[0] === 'pr' && args[1] === 'list') {
+  const head = val('--head')
+  process.stdout.write(JSON.stringify(prs.filter((p) => !head || p.headRefName === head).map(({ number, url, headRefName }) => ({ number, url, headRefName }))) + '\\n')
+} else if (args[0] === 'pr' && args[1] === 'view') {
+  const pr = prs.find((p) => p.url === args[2])
+  if (!pr) process.exit(1)
+  process.stdout.write(JSON.stringify({ body: pr.body }) + '\\n')
+} else if (args[0] === 'pr' && args[1] === 'edit') {
+  const pr = prs.find((p) => p.url === args[2])
+  if (!pr) process.exit(1)
+  if (val('--title') !== undefined) pr.title = val('--title')
+  if (val('--body') !== undefined) pr.body = val('--body')
+  fs.writeFileSync(file, JSON.stringify(prs))
+}
+`
+
+/** The PRs the fake gh created, with their current title and body. @param {{ FAKE_GH_STATE: string }} env @returns {Array<Record<string, any>>} */
+export function ghPrs(env) {
+  return existsSync(env.FAKE_GH_STATE) ? JSON.parse(readFileSync(env.FAKE_GH_STATE, 'utf8')) : []
+}
+
+/**
+ * Points HOME, TEAMCTX_HOME, CLAUDE_CONFIG_DIR and GIT_CONFIG_GLOBAL at a fresh temp dir and puts a fake `gh` first on PATH.
+ * Every test file runs in its own process, so changing process.env here is safe.
+ * @param {string} name
+ */
+export function isolate(name) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), `teamctx-${name}-`)))
+  const home = join(base, 'home')
+  const bin = join(base, 'bin')
+  mkdirSync(home)
+  mkdirSync(bin)
+  const gitconfig = join(base, 'gitconfig')
+  writeFileSync(gitconfig, '[user]\n\tname = Alice Example\n\temail = alice@example.com\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n')
+  writeFileSync(join(bin, 'gh'), FAKE_GH.replace('NODE', process.execPath), { mode: 0o755 })
+  Object.assign(process.env, {
+    HOME: home,
+    TEAMCTX_HOME: join(base, 'teamctx-home'),
+    CLAUDE_CONFIG_DIR: join(home, '.claude'),
+    GIT_CONFIG_GLOBAL: gitconfig,
+    GIT_CONFIG_NOSYSTEM: '1',
+    PATH: `${bin}:${process.env.PATH}`,
+  })
+  for (const k of ['TEAMCTX_BACKGROUND', 'CLAUDE_PROJECT_DIR', 'FAKE_GH_FAIL', 'FAKE_GH_NO_LABEL', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete process.env[k]
+  return { base }
+}
+
+/** Runs git and returns trimmed stdout; throws on failure. @param {string[]} args @param {string} cwd */
+export function git(args, cwd) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8' })
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
+  return r.stdout.trim()
+}
+
+let n = 0
+/**
+ * A repo with .teamctx (one rule seen by bob, decision 0001), compiled targets, one commit, and optionally a bare origin
+ * reachable as https://github.com/acme/app.git (via url.<bare>.insteadOf).
+ * @param {string} base @param {{ remote?: boolean, config?: Record<string, any> }} [opts]
+ */
+export function makeRepo(base, opts = {}) {
+  const dir = join(base, `case-${++n}`)
+  const root = join(dir, 'app')
+  mkdirSync(join(root, '.teamctx', 'rules'), { recursive: true })
+  mkdirSync(join(root, '.teamctx', 'decisions'), { recursive: true })
+  git(['init', '-q', '-b', 'main'], root)
+  writeFileSync(join(root, '.teamctx', 'config.json'), JSON.stringify({ version: 1, targets: ['claude', 'agents'], ...(opts.config || {}) }, null, 2) + '\n')
+  writeFileSync(join(root, '.teamctx', 'rules', 'use-pnpm.md'),
+    '---\nid: use-pnpm\ntitle: Use pnpm, not npm\nstatus: approved\nscope: ["**"]\ncreated: 2026-11-01\nupdated: 2026-11-01\nseen: 1\nauthors: [bob]\norigin: claude-code memory\n---\nUse pnpm for every install and script.\n')
+  writeFileSync(join(root, '.teamctx', 'decisions', '0001-payments-go-through-the-ledger-service.md'),
+    '---\nid: "0001"\ntitle: Payments go through the ledger service\nstatus: accepted\ndate: 2026-11-01\nauthors: [bob]\n---\n## Context\nBalances drifted.\n\n## Decision\nAll balance writes go through services/ledger.\n\n## Consequences\nOne more hop.\n')
+  writeFileSync(join(root, 'README.md'), '# app\n')
+  compile(root, loadConfig(root))
+  git(['add', '-A'], root)
+  git(['commit', '-q', '-m', 'init'], root)
+  const gh = { FAKE_GH_LOG: join(dir, 'gh.log'), FAKE_GH_STATE: join(dir, 'gh-prs.json') }
+  let bare = ''
+  if (opts.remote !== false) {
+    bare = join(dir, 'origin.git')
+    git(['init', '-q', '--bare', '-b', 'main', bare], dir)
+    git(['remote', 'add', 'origin', 'https://github.com/acme/app.git'], root)
+    git(['config', `url.${bare}.insteadOf`, 'https://github.com/acme/app.git'], root)
+    git(['push', '-q', 'origin', 'main'], root)
+  }
+  return { dir, root, bare, env: gh }
+}
+
+/**
+ * Runs the CLI in a child process. @param {string[]} args
+ * @param {{ cwd: string, input?: string, env?: Record<string, string> }} opts
+ */
+export function cli(args, opts) {
+  const t = Date.now()
+  const r = spawnSync(process.execPath, [BIN, ...args], {
+    cwd: opts.cwd, input: opts.input ?? '', encoding: 'utf8', env: { ...process.env, ...(opts.env || {}) },
+  })
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, ms: Date.now() - t }
+}
+
+/** A rule candidate as capture writes it. @param {string} title @param {string} body @param {Record<string, any>} [extra] */
+export function candidate(title, body, extra = {}) {
+  return {
+    fingerprint: fingerprint(title, body), kind: 'rule', title, body, scope: ['**'], author: 'Alice Example',
+    origin: { tool: 'claude-code', source: 'memory' }, capturedAt: new Date().toISOString(), redactions: 0, ...extra,
+  }
+}
+
+/** Calls recorded by the fake gh. @param {{ FAKE_GH_LOG: string }} env @returns {string[][]} */
+export function ghCalls(env) {
+  if (!existsSync(env.FAKE_GH_LOG)) return []
+  return readFileSync(env.FAKE_GH_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+}
+
+/** Branch names on the bare origin. @param {string} bare */
+export const remoteBranches = (bare) => git(['for-each-ref', '--format=%(refname:short)', 'refs/heads/'], bare).split('\n').filter(Boolean)
+
+/** Polls `fn` until it returns a truthy value or `ms` passes. @template T @param {() => T} fn @param {number} [ms] */
+export async function waitFor(fn, ms = 10_000) {
+  const end = Date.now() + ms
+  for (;;) {
+    const v = fn()
+    if (v || Date.now() > end) return v
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}

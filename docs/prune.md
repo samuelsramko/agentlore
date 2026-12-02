@@ -8,7 +8,7 @@ that no longer exists teaches agents the wrong thing.
 ```
 teamctx prune [--json]                  report only
 teamctx prune --write --in-place        delete expired and duplicate rules here, then recompile
-teamctx prune --write --pr | --pr       the same on a branch with a pull request (needs promote; see below)
+teamctx prune --write --pr | --pr       the same on a branch with a pull request; your checkout is not touched
 teamctx prune --issue                   open or update the weekly review issue (CI)
 ```
 
@@ -51,9 +51,15 @@ Review the diff, commit it and open a pull request; merging it is the approval.
 
 ## --pr
 
-The specification has `--write` open a branch and pull request through the promote machinery, without touching
-your working tree. This version does not have promote yet: `--pr`, and `--write` without `--in-place`, exit 2 with
-a message and change nothing.
+`--pr` (and `--write` without `--in-place`) makes the same deletions on a branch and opens a pull request, through
+the machinery promote uses (`withTempWorktree` in `src/git.js`): fetch `origin/<base>`, delete the expired and
+duplicate rules in a temporary worktree under the state dir, recompile, commit, push `teamctx/prune-<YYYYMMDD-HHmm>`
+and run `gh pr create --draft --label teamctx`. The rules are judged on `origin/<base>`, not on your checkout,
+which is never touched. The PR body lists the ids, reasons and paths, never rule text.
+
+An open prune PR of yours is reused: new deletions are added to its branch, and a run with nothing new reports
+"nothing to delete". Without `gh` the branch is pushed and a compare URL printed; without an `origin` remote the
+commit goes to a local branch. `--pr` and `--in-place` together are a usage error (exit 2).
 
 ## --issue
 

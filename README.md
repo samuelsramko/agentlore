@@ -104,7 +104,8 @@ Capture only rereads files that changed, drops anything the team already has (sa
     "base": "main",
     "branchPrefix": "teamctx/",
     "draft": true,
-    "labels": ["teamctx"]
+    "labels": ["teamctx"],
+    "maxPerPr": 15
   },
   "prune": { "expireDays": 180 },
   "hooks": { "gitPostCommit": false }
@@ -114,7 +115,7 @@ Capture only rereads files that changed, drops anything the team already has (sa
 - `targets`: any of `claude`, `agents`, `cursor`, `copilot`, `windsurf`.
 - `budget.maxLines`: the most lines the compiled block may have.
 - `capture`: which sources to read, whether to extract from transcripts with the local `claude` CLI, and whether to read user-level instruction files.
-- `promote`: whether the background run opens pull requests, how often at most, against which base branch, and the branch prefix, draft flag and labels it uses.
+- `promote`: whether the background run opens pull requests, how often at most, against which base branch, the branch prefix, draft flag and labels it uses, and how many learnings one pull request holds at most (`maxPerPr`; the rest wait for the next one).
 - `prune.expireDays`: rules older than this, seen by only one developer and without `refs`, are reported for review.
 - `hooks.gitPostCommit`: also run the background capture after each git commit, for agents without session hooks.
 

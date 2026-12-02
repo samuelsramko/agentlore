@@ -1,6 +1,229 @@
-// teamctx hook: see SPEC.md. Placeholder until implemented.
+// teamctx hook <session-start|session-end|post-commit>: entry points for the Claude Code hooks and the git post-commit hook.
+// A hook never blocks a session, never prints noise and never fails: every path exits 0 and nothing reaches stderr.
+// Payloads (https://code.claude.com/docs/en/hooks): every event gets { session_id, transcript_path, cwd, hook_event_name };
+// SessionStart adds `source` (startup|resume|clear|compact|fork), SessionEnd adds `reason` (clear|resume|logout|prompt_input_exit|other).
+import { spawn } from 'node:child_process'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync, chmodSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { hasConfig, loadConfig } from '../config.js'
+import { findRoot } from '../paths.js'
+
+export const BIN = fileURLToPath(new URL('../../bin/teamctx.js', import.meta.url))
+const EVENTS = ['session-start', 'session-end', 'post-commit']
+/** SessionStart must answer within 1.5 s; leave room for process start and exit. */
+const START_BUDGET_MS = 1100
+const MARKER = '# teamctx:post-commit'
+const PREV = 'post-commit.teamctx-prev'
+
+/**
+ * Reads a hook payload from a stream; resolves '' on a TTY, on error, or after `ms` without end-of-input.
+ * @param {NodeJS.ReadStream | import('node:stream').Readable} stream @param {number} [ms]
+ * @returns {Promise<string>}
+ */
+export function readStdin(stream, ms = 200) {
+  return new Promise((resolve) => {
+    if (!stream || /** @type {any} */ (stream).isTTY) return resolve('')
+    let data = ''
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      stream.removeListener('data', onData)
+      try { stream.pause(); /** @type {any} */ (stream).destroy?.() } catch {}
+      resolve(data)
+    }
+    /** @param {any} chunk */
+    const onData = (chunk) => { data += String(chunk); if (data.length > 1_000_000) finish() }
+    const timer = setTimeout(finish, ms)
+    try {
+      stream.on('data', onData)
+      stream.once('end', finish)
+      stream.once('error', finish)
+      stream.resume()
+    } catch { finish() }
+  })
+}
+
+/** @param {string} text @returns {Record<string, any>} */
+export function parsePayload(text) {
+  try {
+    const v = JSON.parse(text)
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {}
+  } catch { return {} }
+}
+
+/**
+ * Starts `teamctx background` fully detached (own session, stdio ignored) and returns at once.
+ * @param {string} event @param {string} root @param {string} [transcript]
+ */
+export function spawnBackground(event, root, transcript) {
+  const args = [BIN, 'background', '--event', event, '--cwd', root]
+  if (typeof transcript === 'string' && transcript && !transcript.startsWith('-')) args.push('--transcript', transcript)
+  const child = spawn(process.execPath, args, {
+    cwd: root, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, TEAMCTX_BACKGROUND: '1' },
+  })
+  child.on('error', () => {})
+  child.unref()
+}
+
+/** Single-quotes a string for /bin/sh. @param {string} s */
+const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
+
+/** @param {string} version */
+export function postCommitScript(version) {
+  return [
+    '#!/bin/sh',
+    `${MARKER} (installed because hooks.gitPostCommit is true in .teamctx/config.json; set it to false to remove)`,
+    `# Runs teamctx in the background after each commit; it never changes the commit's outcome.`,
+    `prev="$(dirname "$0")/${PREV}"`,
+    'status=0',
+    'if [ -x "$prev" ]; then "$prev" "$@"; status=$?; fi',
+    'if [ -z "$TEAMCTX_BACKGROUND$TEAMCTX_NESTED" ]; then',
+    `  if [ -f ${shq(BIN)} ]; then ${shq(process.execPath)} ${shq(BIN)} hook post-commit`,
+    `  else npx -y teamctx@${version} hook post-commit; fi </dev/null >/dev/null 2>&1 &`,
+    'fi',
+    'exit $status',
+    '',
+  ].join('\n')
+}
+
+/**
+ * Installs (enabled) or removes (disabled) the git post-commit hook, chaining a pre-existing hook. Idempotent.
+ * Skips repos with core.hooksPath set (husky, lefthook...): those hooks belong to another tool.
+ * @param {string} root @param {boolean} enabled
+ * @returns {Promise<'installed'|'unchanged'|'removed'|'skipped'>}
+ */
+export async function syncPostCommitHook(root, enabled) {
+  const git = await import('../git.js')
+  const common = git.commonDir(root)
+  if (!common) return 'skipped'
+  const dir = join(common, 'hooks')
+  const file = join(dir, 'post-commit')
+  const prev = join(dir, PREV)
+  const current = existsSync(file) ? readFileSync(file, 'utf8') : null
+  const ours = current !== null && current.includes(MARKER)
+  if (!enabled && !ours) return 'unchanged' // the common case: no git process spawned
+  if (git.configValue(root, 'core.hooksPath')) return 'skipped'
+  if (!enabled) {
+    if (!ours) return 'unchanged'
+    if (existsSync(prev)) renameSync(prev, file)
+    else rmSync(file, { force: true })
+    return 'removed'
+  }
+  const { version } = await import('../cli.js')
+  const want = postCommitScript(version())
+  if (current === want) return 'unchanged'
+  if (current !== null && !ours) {
+    if (existsSync(prev)) return 'skipped' // someone else replaced ours; leave both alone
+    renameSync(file, prev)
+  }
+  writeFileSync(file, want, { mode: 0o755 })
+  try { chmodSync(file, 0o755) } catch {}
+  return 'installed'
+}
+
+/** @param {any} c @returns {string} */
+function describe(c) {
+  if (typeof c === 'string') return c
+  if (!c || typeof c !== 'object') return ''
+  return String(c.message || c.text || c.summary || '')
+}
+
+/**
+ * Conflict warnings from the drift module's `conflictsForSession(root, config)` (built separately; skipped when missing,
+ * when it fails, or when it does not answer before the deadline). Accepts strings or `{ message }` objects.
+ * @param {string} root @param {any} config @param {() => Promise<any>} load @param {number} deadline
+ * @returns {Promise<string[]>}
+ */
+export async function driftConflicts(root, config, load, deadline) {
+  const remaining = deadline - Date.now()
+  if (remaining < 50) return []
+  const work = (async () => {
+    const mod = await load()
+    return typeof mod?.conflictsForSession === 'function' ? await mod.conflictsForSession(root, config) : null
+  })().catch(() => null)
+  /** @type {Promise<null>} */
+  const timeout = new Promise((resolve) => { setTimeout(() => resolve(null), remaining).unref() })
+  const result = await Promise.race([work, timeout])
+  const list = Array.isArray(result) ? result : result?.conflicts
+  return Array.isArray(list) ? list.map(describe).map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean) : []
+}
+
+export const STALE_HEADER = 'teamctx: the team context below is newer than your local CLAUDE.md'
+export const CONFLICT_HEADER = 'teamctx: your local instructions conflict with team rules. Follow the team rule, or propose a change to .teamctx/ instead of working around it.'
+
+/**
+ * The team block, capped to `maxLines` lines (the last kept line says how much was cut). @param {string} markdown @param {number} maxLines
+ */
+export function capLines(markdown, maxLines) {
+  const lines = markdown.split('\n')
+  const max = Math.max(2, Math.floor(maxLines) || 200)
+  if (lines.length <= max) return markdown
+  return [...lines.slice(0, max - 1), `(${lines.length - max + 1} more lines in .teamctx/)`].join('\n')
+}
+
+/**
+ * SessionStart work. Never writes to the working tree: when the generated files are behind `.teamctx/`, the freshly
+ * rendered team block goes into `additionalContext` instead, so the agent runs with the current rules and nothing on
+ * disk changes. Conflict warnings from drift go into the same `additionalContext`. Also keeps the git post-commit hook
+ * (in .git/hooks, outside the working tree) in sync with `hooks.gitPostCommit`.
+ * Returns the hook's stdout (the JSON object), or '' when there is nothing to tell the agent.
+ * @param {string} root @param {{ deadline?: number, loadDrift?: () => Promise<any> }} [opts]
+ */
+export async function sessionStart(root, opts = {}) {
+  const deadline = opts.deadline ?? Date.now() + START_BUDGET_MS
+  const config = loadConfig(root)
+  /** @type {string[]} */
+  const parts = []
+  try {
+    const { compile, renderBlock } = await import('../compile.js')
+    if (compile(root, config, { check: true }).outOfDate.length) {
+      parts.push(`${STALE_HEADER}\n${capLines(renderBlock(root, config).markdown, Number(config.budget?.maxLines) || 200)}`)
+    }
+  } catch {}
+  try { await syncPostCommitHook(root, config.hooks?.gitPostCommit === true) } catch {}
+  const conflicts = await driftConflicts(root, config, opts.loadDrift || (() => import('./drift.js')), deadline)
+  if (conflicts.length) {
+    const lines = conflicts.slice(0, 3).map((c) => (/^teamctx:/.test(c) ? c : `teamctx: ${c}`).slice(0, 260))
+    parts.push([CONFLICT_HEADER, ...lines].join('\n'))
+  }
+  if (!parts.length) return ''
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') } })
+}
+
+/** Silences console/stream output for the rest of this process; the hook writes its one line with writeSync. */
+function mute() {
+  const noop = /** @type {any} */ (() => true)
+  try { process.stdout.write = noop; process.stderr.write = noop } catch {}
+  try { for (const k of ['log', 'info', 'warn', 'error', 'debug']) /** @type {any} */ (console)[k] = () => {} } catch {}
+  process.on('uncaughtException', () => {})
+  process.on('unhandledRejection', () => {})
+  process.on('warning', () => {})
+}
+
 /** @param {string[]} args @param {any} ctx @returns {Promise<number>} */
 export async function run(args, ctx) {
-  ctx.err('teamctx hook: not implemented yet')
-  return 2
+  // Loop guards: a nested `claude -p` run by the transcript extractor (TEAMCTX_NESTED), or anything our own background
+  // job starts (TEAMCTX_BACKGROUND), never triggers teamctx again.
+  if (process.env.TEAMCTX_NESTED || process.env.TEAMCTX_BACKGROUND) return 0
+  const started = Date.now()
+  mute()
+  try {
+    const event = args[0]
+    if (!EVENTS.includes(event)) return 0
+    const payload = event === 'post-commit' ? {} : parsePayload(await readStdin(process.stdin, 200))
+    const cwd = (typeof payload.cwd === 'string' && payload.cwd) || process.env.CLAUDE_PROJECT_DIR || ctx.cwd
+    const root = findRoot(cwd)
+    if (!root || !hasConfig(root)) return 0
+    if (event === 'session-start') {
+      const text = await sessionStart(root, { deadline: started + START_BUDGET_MS })
+      if (text) writeSync(1, text + '\n')
+      setTimeout(() => process.exit(0), 50).unref() // do not wait for a slow drift check to settle
+    } else {
+      spawnBackground(event, root, event === 'session-end' ? payload.transcript_path : '')
+    }
+  } catch {}
+  return 0
 }

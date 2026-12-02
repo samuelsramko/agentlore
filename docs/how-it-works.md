@@ -23,7 +23,7 @@ flowchart TD
     review -->|"merge = approve"| main["main: .teamctx/ and the<br/>compiled instruction files"]
     review -->|"close"| closed["Not shared"]
   end
-  main -->|"git pull"| next["Every agent's next session<br/>SessionStart: compile if stale,<br/>report conflicts"]
+  main -->|"git pull"| next["Every agent's next session<br/>SessionStart: inject the fresh block if stale,<br/>report conflicts"]
 ```
 
 ## Rules and decisions
@@ -79,7 +79,7 @@ In the background, promote runs with `--auto`: only when `promote.auto` is true 
 
 `init` merges two Claude Code hooks into `.claude/settings.json`. Both run `npx -y teamctx@<version>`, pinned to the version that installed them.
 
-- **SessionStart** runs synchronously and finishes in well under 1.5 seconds. If the compiled files are out of date with `.teamctx/` (for example right after a pull), it recompiles them silently. If one of your local rules contradicts a team rule, it adds at most three lines of context telling the agent so. Otherwise it prints nothing.
+- **SessionStart** runs synchronously and finishes in well under 1.5 seconds. It never writes to the working tree. If the compiled files are out of date with `.teamctx/` (for example right after a pull), it hands the agent the freshly rendered team block as `additionalContext` (capped to `budget.maxLines`) instead of rewriting files. If one of your local rules contradicts a team rule, it adds up to three `teamctx:` lines saying so. Otherwise it prints nothing.
 - **SessionEnd** spawns `teamctx background` as a detached process and returns immediately; the end-to-end test requires under 500 ms. The background process takes a lock (stale after 10 minutes), runs capture, then promote with `--auto`, and appends one line to `log.jsonl`.
 
 Every hook path catches all errors and exits 0, so teamctx never fails or blocks a session. `hooks.gitPostCommit` adds the same background run after each git commit, for agents without session hooks. See [hooks.md](hooks.md).
