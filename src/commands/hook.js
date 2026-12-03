@@ -3,11 +3,12 @@
 // Payloads (https://code.claude.com/docs/en/hooks): every event gets { session_id, transcript_path, cwd, hook_event_name };
 // SessionStart adds `source` (startup|resume|clear|compact|fork), SessionEnd adds `reason` (clear|resume|logout|prompt_input_exit|other).
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync, chmodSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { hasConfig, loadConfig } from '../config.js'
 import { findRoot } from '../paths.js'
+import { writeFully } from '../util.js'
 
 export const BIN = fileURLToPath(new URL('../../bin/agentlore.js', import.meta.url))
 const EVENTS = ['session-start', 'session-end', 'post-commit']
@@ -165,6 +166,39 @@ export function capLines(markdown, maxLines) {
 }
 
 /**
+ * Most characters of `additionalContext`. Claude Code caps a hook's additionalContext at 10,000 characters and swaps
+ * anything longer for a file path and a 2,000-character preview (https://code.claude.com/docs/en/hooks), so the block
+ * is cut below that, at a line boundary, with a note.
+ */
+export const MAX_CONTEXT_CHARS = 9000
+/** Most UTF-8 bytes of `additionalContext` (multi-byte text), far below what a pipe takes in one write. */
+export const MAX_CONTEXT_BYTES = 24 * 1024
+
+/** @param {string} s */
+const fits = (s, chars, bytes) => s.length <= chars && Buffer.byteLength(s, 'utf8') <= bytes
+
+/**
+ * `text` cut at the last line boundary that keeps it (with a note line) within `chars` characters and `bytes` UTF-8
+ * bytes. Unchanged when it already fits.
+ * @param {string} text @param {number} [chars] @param {number} [bytes]
+ */
+export function capText(text, chars = MAX_CONTEXT_CHARS, bytes = MAX_CONTEXT_BYTES) {
+  if (fits(text, chars, bytes)) return text
+  const lines = text.split('\n')
+  /** @param {number} kept */
+  const note = (kept) => `(agentlore: ${lines.length - kept} more lines cut to keep this short; the full team context is in .agentlore/)`
+  let lo = 0
+  let hi = lines.length - 1
+  while (lo < hi) { // the most lines that fit with the note
+    const mid = Math.ceil((lo + hi) / 2)
+    if (fits([...lines.slice(0, mid), note(mid)].join('\n'), chars, bytes)) lo = mid
+    else hi = mid - 1
+  }
+  const out = [...lines.slice(0, lo), note(lo)].join('\n')
+  return fits(out, chars, bytes) ? out : note(0).slice(0, chars)
+}
+
+/**
  * SessionStart work. Never writes to the working tree: when the generated files are behind `.agentlore/`, the freshly
  * rendered team block goes into `additionalContext` instead, so the agent runs with the current rules and nothing on
  * disk changes. Conflict warnings from drift go into the same `additionalContext`. Also keeps the git post-commit hook
@@ -175,25 +209,32 @@ export function capLines(markdown, maxLines) {
 export async function sessionStart(root, opts = {}) {
   const deadline = opts.deadline ?? Date.now() + START_BUDGET_MS
   const config = loadConfig(root)
-  /** @type {string[]} */
-  const parts = []
+  /** @type {string} */
+  let stale = ''
   try {
     const { compile, renderBlock } = await import('../compile.js')
     if (compile(root, config, { check: true }).outOfDate.length) {
-      parts.push(`${STALE_HEADER}\n${capLines(renderBlock(root, config).markdown, Number(config.budget?.maxLines) || 200)}`)
+      stale = `${STALE_HEADER}\n${capLines(renderBlock(root, config).markdown, Number(config.budget?.maxLines) || 200)}`
     }
   } catch {}
   try { await syncPostCommitHook(root, config.hooks?.gitPostCommit === true) } catch {}
   const conflicts = await driftConflicts(root, config, opts.loadDrift || (() => import('./drift.js')), deadline)
+  let warn = ''
   if (conflicts.length) {
     const lines = conflicts.slice(0, 3).map((c) => (/^agentlore:/.test(c) ? c : `agentlore: ${c}`).slice(0, 260))
-    parts.push([CONFLICT_HEADER, ...lines].join('\n'))
+    warn = capText([CONFLICT_HEADER, ...lines].join('\n'))
   }
+  // The conflict lines are short and always kept; the team block gets the rest of the room.
+  if (stale) {
+    const room = warn ? 2 : 0
+    stale = capText(stale, MAX_CONTEXT_CHARS - warn.length - room, MAX_CONTEXT_BYTES - Buffer.byteLength(warn, 'utf8') - room)
+  }
+  const parts = [stale, warn].filter(Boolean)
   if (!parts.length) return ''
   return JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') } })
 }
 
-/** Silences console/stream output for the rest of this process; the hook writes its one line with writeSync. */
+/** Silences console/stream output for the rest of this process; the hook writes its one line with writeFully. */
 function mute() {
   const noop = /** @type {any} */ (() => true)
   try { process.stdout.write = noop; process.stderr.write = noop } catch {}
@@ -219,7 +260,7 @@ export async function run(args, ctx) {
     if (!root || !hasConfig(root)) return 0
     if (event === 'session-start') {
       const text = await sessionStart(root, { deadline: started + START_BUDGET_MS })
-      if (text) writeSync(1, text + '\n')
+      if (text) writeFully(1, text + '\n') // all of it, also on a non-blocking pipe
       setTimeout(() => process.exit(0), 50).unref() // do not wait for a slow drift check to settle
     } else {
       const { isPaused } = await import('./resume.js')

@@ -130,9 +130,11 @@ Order: global rules first (sorted by id), then scoped rules (sorted by scope the
 }
 ```
 
-`src/config.js` deep-merges the file over these defaults.
+`src/config.js` deep-merges the file over these defaults. `capture.transcripts` and `capture.includeUserLevel` read private data, so the shared file alone never enables them: each is in effect only when this developer also opts in locally, in `$AGENTLORE_HOME/config.json` (`{ "capture": { "transcripts": true } }`) or with `AGENTLORE_TRANSCRIPTS=1` / `AGENTLORE_INCLUDE_USER_LEVEL=1` (`privacyOptIn(config, key)` in src/config.js; `loadConfig` returns the effective values).
 
 ## Local state (never committed)
+
+`$AGENTLORE_HOME/config.json`: this developer's own settings (only `capture.transcripts` and `capture.includeUserLevel`, see "Config").
 
 `$AGENTLORE_HOME` (default `~/.agentlore`) / `state/<repoKey>/`, where `repoKey` = slug of the origin URL (or the root path) + `-` + first 8 hex chars of sha1(root). Directory mode 700, files 600.
 
@@ -196,8 +198,8 @@ Claude Code hooks installed by `init` into `.claude/settings.json`:
 
 ```json
 { "hooks": {
-  "SessionStart": [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-start", "timeout": 15 }] }],
-  "SessionEnd":   [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-end", "timeout": 15 }] }]
+  "SessionStart": [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-start 2>/dev/null || true", "timeout": 15 }] }],
+  "SessionEnd":   [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-end 2>/dev/null || true", "timeout": 15 }] }]
 } }
 ```
 

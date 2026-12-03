@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync, existsSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync, existsSync, lstatSync, readlinkSync, realpathSync, writeSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
 /** @param {string} s */
@@ -45,13 +45,95 @@ export function readJson(file, fallback = null) {
   try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return fallback }
 }
 
-/** Atomic write (temp + rename). @param {string} file @param {string} text @param {number} [mode] */
-export function writeFileAtomic(file, text, mode) {
-  mkdirSync(dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
+/** True when `child` is `parent` or inside it (both absolute). @param {string} parent @param {string} child */
+export function within(parent, child) {
+  const r = relative(parent, child)
+  return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r))
+}
+
+/**
+ * The real path a write to `file` lands on, checked against the repository `root`: every existing component below
+ * `root` that is a symlink is followed, and the result must stay inside realpath(root). Missing components are fine
+ * (they get created inside). A symlink to another file in the repo (CLAUDE.md -> AGENTS.md) resolves to that file, so
+ * a write through it keeps the link. Throws when the path, or a symlink on it, leaves the repository.
+ * @param {string} root @param {string} file @returns {string}
+ */
+export function resolveInside(root, file) {
+  const abs = resolve(root, file)
+  if (!within(resolve(root), abs)) throw new Error(`refusing to write outside the repository: ${file}`)
+  const realRoot = realpathSync(root)
+  const shown = relative(resolve(root), abs)
+  /** @type {string[]} components still to walk, relative to `cur` */
+  let todo = shown ? shown.split(sep) : []
+  let cur = realRoot
+  for (let hops = 0; todo.length;) {
+    const next = join(cur, /** @type {string} */ (todo.shift()))
+    let st
+    try { st = lstatSync(next) } catch { return join(next, ...todo) } // missing: the rest is created inside
+    if (!st.isSymbolicLink()) { cur = next; continue }
+    if (++hops > 40) throw new Error(`too many symlinks: ${shown}`)
+    let target
+    try { target = realpathSync(next) } catch { target = resolve(dirname(next), readlinkSync(next)) } // a dangling link
+    if (!within(realRoot, target)) throw new Error(`refusing to write through a symlink that leaves the repository: ${shown}`)
+    // Walk on from the link's target; a dangling target is re-checked component by component.
+    todo = [...relative(realRoot, target).split(sep).filter(Boolean), ...todo]
+    cur = realRoot
+  }
+  return cur
+}
+
+/**
+ * Atomic write (temp + rename). With `root` (a repository), the path goes through `resolveInside` first: a symlinked
+ * file or directory inside the repo is written at its target and the link stays; one that leaves the repo is refused.
+ * Without `root` the path is used as given (agentlore's private state under $AGENTLORE_HOME).
+ * @param {string} file @param {string} text @param {number} [mode] @param {string} [root]
+ */
+export function writeFileAtomic(file, text, mode, root) {
+  const target = root ? resolveInside(root, file) : file
+  mkdirSync(dirname(target), { recursive: true })
+  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
   writeFileSync(tmp, text, mode ? { mode } : undefined)
-  renameSync(tmp, file)
-  if (mode) { try { chmodSync(file, mode) } catch {} }
+  renameSync(tmp, target)
+  if (mode) { try { chmodSync(target, mode) } catch {} }
+}
+
+/**
+ * Writes `text` to `<root>/<rel>` without following a symlink out of the repository (see `resolveInside`): the helper
+ * for every file agentlore writes into a user's repo (compile targets, init, uninstall, rules and decisions).
+ * @param {string} root @param {string} rel @param {string} text @param {number} [mode]
+ */
+export const safeWrite = (root, rel, text, mode) => writeFileAtomic(join(root, rel), text, mode, root)
+
+/** True when a process with this pid exists (also one of another user). @param {unknown} pid */
+export function pidAlive(pid) {
+  if (!Number.isInteger(pid) || /** @type {number} */ (pid) <= 0) return false // 0 or a negative pid would signal a group
+  try { process.kill(/** @type {number} */ (pid), 0); return true } catch (e) { return /** @type {any} */ (e)?.code === 'EPERM' }
+}
+
+/** @param {number} ms */
+function sleepSync(ms) {
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } catch {}
+}
+
+/**
+ * Writes all of `text` to `fd`, also when it is a non-blocking pipe: loops over partial writes and retries on EAGAIN
+ * for up to `ms` in total. Returns false when it gave up.
+ * @param {number} fd @param {string} text @param {number} [ms]
+ */
+export function writeFully(fd, text, ms = 5000) {
+  const buf = Buffer.from(text, 'utf8')
+  const end = Date.now() + ms
+  let off = 0
+  while (off < buf.length) {
+    try {
+      off += writeSync(fd, buf, off, buf.length - off)
+    } catch (e) {
+      const code = /** @type {any} */ (e)?.code
+      if ((code !== 'EAGAIN' && code !== 'EWOULDBLOCK') || Date.now() > end) return false
+      sleepSync(5)
+    }
+  }
+  return true
 }
 
 /** @param {string} file @param {any} data @param {number} [mode] */

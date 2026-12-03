@@ -7,6 +7,7 @@
 import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { privacyOptIn } from '../config.js'
 import { claudeDir, claudeProjectKey } from '../paths.js'
 import { scrub } from '../scrub.js'
 import { run, sha1, which } from '../util.js'
@@ -150,7 +151,8 @@ export async function collect(root, config, state, opts = {}) {
   const candidates = []
   /** @type {Record<string,string>} */
   const hashes = {}
-  if (!config?.capture?.transcripts) return { candidates, hashes, skipped: 'capture.transcripts is off' }
+  // Team config AND this developer's local opt-in ($AGENTLORE_HOME/config.json or AGENTLORE_TRANSCRIPTS=1).
+  if (!privacyOptIn(config, 'transcripts')) return { candidates, hashes, skipped: 'capture.transcripts is off' }
   if (process.env.AGENTLORE_NESTED) return { candidates, hashes, skipped: 'nested run' }
   const file = opts.transcript ? resolve(opts.transcript) : opts.auto ? '' : latestTranscript(root)
   if (!file) return { candidates, hashes, skipped: 'no transcript' }

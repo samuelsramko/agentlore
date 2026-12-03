@@ -255,6 +255,12 @@ const steps = [
       check(JSON.stringify(settings.permissions) === JSON.stringify(ORIGINAL_SETTINGS.permissions), 'init lost the existing permissions in .claude/settings.json')
       check(hookCommands(settings, 'SessionStart').some((c) => c.includes('hook session-start')), 'no SessionStart hook running "agentlore hook session-start"')
       check(hookCommands(settings, 'SessionEnd').some((c) => c.includes('hook session-end')), 'no SessionEnd hook running "agentlore hook session-end"')
+      // SPEC.md "Hooks": a failing npx (offline) must stay silent and exit 0; stdout (SessionStart's JSON) is untouched.
+      for (const event of ['SessionStart', 'SessionEnd']) {
+        const cmds = hookCommands(settings, event).filter((c) => /\bagentlore@\S+ hook /.test(c))
+        check(cmds.length === 1 && /^npx -y agentlore@\S+ hook session-(start|end) 2>\/dev\/null \|\| true$/.test(cmds[0]),
+          `the ${event} hook command is not "npx -y agentlore@<version> hook ... 2>/dev/null || true": ${cmds.join(' | ') || 'none'}`)
+      }
       check(existsSync(inRepo('.github/workflows/agentlore.yml')), 'init did not install .github/workflows/agentlore.yml')
 
       const claude = read(inRepo('CLAUDE.md'))

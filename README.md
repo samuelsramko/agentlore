@@ -75,7 +75,7 @@ Capture only rereads files that changed, drops anything the team already has (sa
 
 - **Local first.** Capture reads files on your machine and writes to a private inbox under `~/.agentlore`. The only thing that leaves your machine is the branch you push to your own git remote for the pull request.
 - **Scrubbed before it leaves.** Private keys, known token formats (`sk-`, `sk-ant-`, `ghp_`, `github_pat_`, `AKIA`, `xox*-`, `glpat-`, `npm_` and others), JWTs, connection strings, URLs with credentials, `password=`-style assignments and high-entropy strings become `[redacted]`. Emails become `[email]` and home paths become `~`.
-- **Personal memories stay personal.** Claude memories of type `user` and `reference` are never captured. User-level files are read only if you turn on `capture.includeUserLevel`.
+- **Personal memories stay personal.** Claude memories of type `user` and `reference` are never captured. User-level files are read only if the team config allows `capture.includeUserLevel` and you opt in on your own machine.
 - **No server, no account, no telemetry.** agentlore runs `git`, `gh` and, only with transcript capture on, your local `claude` CLI. It has no runtime dependencies.
 - **Review is the gate.** Nothing reaches the team without a merged pull request. Add `.agentlore/` to CODEOWNERS to decide who approves rules.
 - **Lint against poisoning.** Shared memory can be poisoned: Cisco [showed a persistent memory compromise in Claude Code](https://blogs.cisco.com/ai/identifying-and-remediating-a-persistent-memory-compromise-in-claude-code) in April 2026. `agentlore lint` fails on prompt-injection patterns ("ignore previous instructions", hidden or bidirectional Unicode, long base64 blobs, fetch-and-run instructions, `curl | sh`) and on secrets, and the CI check runs it on every pull request that touches `.agentlore/`.
@@ -114,7 +114,7 @@ Capture only rereads files that changed, drops anything the team already has (sa
 
 - `targets`: any of `claude`, `agents`, `cursor`, `copilot`, `windsurf`.
 - `budget.maxLines`: the most lines the compiled block may have.
-- `capture`: which sources to read, whether to extract from transcripts with the local `claude` CLI, and whether to read user-level instruction files.
+- `capture`: which sources to read, whether to extract from transcripts with the local `claude` CLI, and whether to read user-level instruction files. `transcripts` and `includeUserLevel` touch private data, so this shared file only allows them: each developer also opts in on their own machine, in `~/.agentlore/config.json` (`{ "capture": { "transcripts": true } }`) or with `AGENTLORE_TRANSCRIPTS=1` / `AGENTLORE_INCLUDE_USER_LEVEL=1`. See [docs/capture.md](docs/capture.md#private-data-needs-your-own-opt-in).
 - `promote`: whether the background run opens pull requests, how often at most, against which base branch, the branch prefix, draft flag and labels it uses, and how many learnings one pull request holds at most (`maxPerPr`; the rest wait for the next one).
 - `prune.expireDays`: rules older than this, seen by only one developer and without `refs`, are reported for review.
 - `hooks.gitPostCommit`: also run the background capture after each git commit, for agents without session hooks.

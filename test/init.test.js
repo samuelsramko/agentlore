@@ -11,7 +11,7 @@ import { cleanup, cli, git, plainDir, read, readJsonFile, repo, snapshot, writeF
 after(cleanup)
 
 const V = version()
-const ours = (/** @type {string} */ sub) => ({ hooks: [{ type: 'command', command: `npx -y agentlore@${V} hook ${sub}`, timeout: 15 }] })
+const ours = (/** @type {string} */ sub) => ({ hooks: [{ type: 'command', command: `npx -y agentlore@${V} hook ${sub} 2>/dev/null || true`, timeout: 15 }] })
 
 test('init sets up a fresh repo and prints at most 4 lines', () => {
   const root = repo()
@@ -91,7 +91,8 @@ test('init moves older agentlore pins forward and never back', () => {
   const r = cli(root, 'init')
   assert.equal(r.code, 0, r.stderr)
   const got = readJsonFile(root, '.claude/settings.json')
-  assert.deepEqual(got.hooks.SessionStart, [{ matcher: 'startup', hooks: [{ type: 'command', command: `npx -y agentlore@${V} hook session-start`, timeout: 20 }] }])
+  // an installed command gets the current shape (silenced npx) and version; a newer agentlore's entry is left alone
+  assert.deepEqual(got.hooks.SessionStart, [{ matcher: 'startup', hooks: [{ type: 'command', command: `npx -y agentlore@${V} hook session-start 2>/dev/null || true`, timeout: 20 }] }])
   assert.deepEqual(got.hooks.SessionEnd, settings.hooks.SessionEnd)
   assert.equal(read(root, '.github/workflows/agentlore.yml'), workflow.replace('agentlore@0.0.1', `agentlore@${V}`))
 })

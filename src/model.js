@@ -1,26 +1,71 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { basename, join, relative } from 'node:path'
+import { lstatSync, readdirSync, readFileSync } from 'node:fs'
+import { basename, join, relative, sep } from 'node:path'
 import { parse, stringify } from './frontmatter.js'
 import { decisionsDir, rulesDir } from './paths.js'
 import { slugify, today, writeFileAtomic } from './util.js'
 
 /**
  * @typedef {{ id: string, file: string, rel: string, data: Record<string, any>, body: string }} Item
+ * @typedef {{ rel: string, reason: string }} Skipped
  */
+
+export const SYMLINK_NOT_ALLOWED = 'symlink not allowed'
+
+/** @param {string} path @returns {import('node:fs').Stats | null} */
+const lstat = (path) => { try { return lstatSync(path) } catch { return null } }
+
+/**
+ * The first component of `dir` below `root` that is a symlink ('' when none; `root` itself is not checked).
+ * @param {string} root @param {string} dir
+ */
+function linkOnPath(root, dir) {
+  let cur = root
+  for (const part of relative(root, dir).split(sep).filter(Boolean)) {
+    cur = join(cur, part)
+    if (lstat(cur)?.isSymbolicLink()) return cur
+  }
+  return ''
+}
+
+/**
+ * The rule or decision files of `dir`, plus what was skipped: a symlinked .agentlore/ or rules/decisions directory
+ * (nothing in it is read), and entries that are symlinks or not regular files. Symlinks are never followed, so a
+ * committed link to a file outside the repo can never reach a compiled block or a pull request.
+ * @param {string} dir @param {string} root @returns {{ files: string[], skipped: Skipped[] }}
+ */
+function scanDir(dir, root) {
+  const link = linkOnPath(root, dir)
+  if (link) return { files: [], skipped: [{ rel: relative(root, link), reason: SYMLINK_NOT_ALLOWED }] }
+  if (!lstat(dir)?.isDirectory()) return { files: [], skipped: [] }
+  /** @type {string[]} */
+  const files = []
+  /** @type {Skipped[]} */
+  const skipped = []
+  for (const f of readdirSync(dir).sort()) {
+    if (!f.endsWith('.md') || f.startsWith('.') || f.toLowerCase() === 'readme.md') continue
+    const file = join(dir, f)
+    const st = lstat(file)
+    if (st?.isFile()) files.push(file)
+    else skipped.push({ rel: relative(root, file), reason: st?.isSymbolicLink() ? SYMLINK_NOT_ALLOWED : 'not a regular file' })
+  }
+  return { files, skipped }
+}
 
 /** @param {string} dir @param {string} root @returns {Item[]} */
 function loadDir(dir, root) {
-  if (!existsSync(dir)) return []
-  return readdirSync(dir)
-    .filter((f) => f.endsWith('.md') && !f.startsWith('.') && f.toLowerCase() !== 'readme.md')
-    .sort()
-    .map((f) => {
-      const file = join(dir, f)
-      const { data, body } = parse(readFileSync(file, 'utf8'))
-      const id = String(data.id ?? basename(f, '.md'))
-      return { id, file, rel: relative(root, file), data, body: body.trim() }
-    })
+  return scanDir(dir, root).files.map((file) => {
+    const { data, body } = parse(readFileSync(file, 'utf8'))
+    const id = String(data.id ?? basename(file, '.md'))
+    return { id, file, rel: relative(root, file), data, body: body.trim() }
+  })
 }
+
+/**
+ * What loadRules and loadDecisions skip, for lint to report (e.g. as "symlink not allowed").
+ * @param {string} root @returns {Skipped[]}
+ */
+export const listSkipped = (root) => [...scanDir(rulesDir(root), root).skipped, ...scanDir(decisionsDir(root), root).skipped]
+  .filter((s, i, all) => all.findIndex((o) => o.rel === s.rel) === i)
 
 /** @param {string} root */
 export const loadRules = (root) => loadDir(rulesDir(root), root)
@@ -69,13 +114,13 @@ export function newRuleId(root, title) {
 /** @param {string} root @param {Record<string, any>} data @param {string} body @returns {string} the file path */
 export function writeRule(root, data, body) {
   const file = join(rulesDir(root), `${data.id}.md`)
-  writeFileAtomic(file, stringify(data, body))
+  writeFileAtomic(file, stringify(data, body), undefined, root)
   return file
 }
 
 /** @param {string} root @param {Record<string, any>} data @param {string} body */
 export function writeDecision(root, data, body) {
   const file = join(decisionsDir(root), `${data.id}-${slugify(String(data.title))}.md`)
-  writeFileAtomic(file, stringify(data, body))
+  writeFileAtomic(file, stringify(data, body), undefined, root)
   return file
 }

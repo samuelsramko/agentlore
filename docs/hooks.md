@@ -19,12 +19,14 @@ Loop guards: `hook` and `background` exit at once when `AGENTLORE_NESTED` is set
 
 ```json
 { "hooks": {
-  "SessionStart": [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-start", "timeout": 15 }] }],
-  "SessionEnd":   [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-end", "timeout": 15 }] }]
+  "SessionStart": [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-start 2>/dev/null || true", "timeout": 15 }] }],
+  "SessionEnd":   [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-end 2>/dev/null || true", "timeout": 15 }] }]
 } }
 ```
 
 The `timeout` matters for SessionEnd: Claude Code gives SessionEnd hooks 1.5 seconds by default, and a per-hook `timeout` raises that budget. The hook itself returns in tens of milliseconds; the headroom covers `npx` startup.
+
+`2>/dev/null || true` keeps a failing `npx` (offline, registry down) silent: the command exits 0 with no output, so Claude Code shows no "hook failed" notice. Only stderr is dropped; the SessionStart JSON on stdout reaches Claude Code unchanged, and agentlore's own hooks always exit 0 anyway. Claude Code runs these commands with `sh` (Git Bash on Windows). Running `init` again turns entries of the older shape (without the wrapper) into this one.
 
 ## session-start
 
@@ -36,7 +38,7 @@ It does not write to the working tree. It checks whether the generated files (CL
 {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"agentlore: the team context below is newer than your local CLAUDE.md\n# Team context\n..."}}
 ```
 
-The block is capped to `budget.maxLines`. Conflicts between your local instructions (CLAUDE.local.md, memory, local Cursor rules) and team rules, found by `agentlore drift` (`conflictsForSession`), go into the same `additionalContext`: a "agentlore: your local instructions conflict with team rules" line, then up to 3 conflicts, each prefixed with `agentlore: `, for example `agentlore: CLAUDE.local.md:1 "Always use npm" contradicts team rule "Use pnpm, not npm" (.agentlore/rules/use-pnpm.md)`. When everything is current and nothing conflicts, the hook prints nothing. It finishes well within 1.5 s; a slow conflict check is skipped rather than waited for.
+The block is capped to `budget.maxLines`, and the whole `additionalContext` to 9,000 characters, cut at a line boundary with a note: Claude Code replaces a longer `additionalContext` (over 10,000 characters) with a file path and a short preview. The output is written in full even when stdout is a non-blocking pipe. Conflicts between your local instructions (CLAUDE.local.md, memory, local Cursor rules) and team rules, found by `agentlore drift` (`conflictsForSession`), go into the same `additionalContext`: a "agentlore: your local instructions conflict with team rules" line, then up to 3 conflicts, each prefixed with `agentlore: `, for example `agentlore: CLAUDE.local.md:1 "Always use npm" contradicts team rule "Use pnpm, not npm" (.agentlore/rules/use-pnpm.md)`. When everything is current and nothing conflicts, the hook prints nothing. It finishes well within 1.5 s; a slow conflict check is skipped rather than waited for.
 
 Run `npx agentlore compile` when you want the files on disk updated.
 
@@ -46,7 +48,7 @@ The payload carries `transcript_path`, `cwd` and `reason` (`clear`, `resume`, `l
 
 ## The background run
 
-1. Takes the lock (`lock` in the state dir). If another run holds it, it logs `skipped: locked` and stops. A lock older than 10 minutes counts as stale.
+1. Takes the lock (`lock` in the state dir), created atomically, so of any number of runs started at once exactly one gets it. If another run holds it, it logs `skipped: locked` and stops. A lock whose process is gone, or that is older than 10 minutes, is stale and is taken over atomically. Then it removes temporary worktrees left by runs that were killed (their process is gone) and their `.git/worktrees` entries. SIGTERM, SIGHUP and the 9-minute watchdog remove the run's own worktree and release the lock before it exits.
 2. Runs `capture --auto` (with the transcript when `capture.transcripts` is on), which adds new candidates to your private inbox.
 3. Runs `promote --auto` (see [promote.md](promote.md)): at most once every `promote.minIntervalHours`, it opens or refreshes your draft PR.
 4. Appends one line to `log.jsonl` (`ts`, `event`, `captured`, `promoted`, `promote`, `error`). The log never contains learning text.

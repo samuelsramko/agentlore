@@ -7,7 +7,8 @@ import { DEFAULTS, TARGETS, loadConfig } from '../config.js'
 import { loadRules, newRuleId, writeRule } from '../model.js'
 import { configFile } from '../paths.js'
 import { scrub } from '../scrub.js'
-import { fingerprint, readJson, run as exec, similarity, today, writeFileAtomic } from '../util.js'
+import { SETTINGS, bumpPins, installHooks } from '../settings.js'
+import { fingerprint, readJson, resolveInside, run as exec, safeWrite, similarity, today } from '../util.js'
 
 const USAGE = `Usage: agentlore init [--targets claude,agents,...] [--import] [--no-hooks] [--no-ci]
 
@@ -19,13 +20,8 @@ Sets up agentlore in this repo: .agentlore/, the Claude Code hooks in
   --no-ci     leave .github/workflows/agentlore.yml alone`
 
 const FLAGS = new Set(['json', 'quiet', 'cwd', 'help', 'version', 'targets', 'import', 'no-hooks', 'no-ci', 'ci'])
-const SETTINGS = '.claude/settings.json'
-const WORKFLOW = '.github/workflows/agentlore.yml'
+export const WORKFLOW = '.github/workflows/agentlore.yml'
 const TEMPLATE = new URL('../../templates/workflow.yml', import.meta.url)
-const HOOK_EVENTS = [['SessionStart', 'session-start'], ['SessionEnd', 'session-end']]
-/** Our own hook entries: "agentlore hook", with an optional version pin or a .js path. */
-const OWN_HOOK = /\bagentlore(?:@\S+|\.js)?\s+hook\b/
-const PIN = /\bagentlore@(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)/g
 const INVALID = Symbol('invalid')
 
 const README = `# .agentlore
@@ -50,17 +46,6 @@ checks that it is up to date.
 /** @param {any} v @returns {v is Record<string, any>} */
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 
-/** True when version a is newer than b (numeric major.minor.patch). @param {string} a @param {string} b */
-function newer(a, b) {
-  const pa = a.split('.').map((n) => parseInt(n, 10) || 0)
-  const pb = b.split('.').map((n) => parseInt(n, 10) || 0)
-  for (let i = 0; i < 3; i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0)
-  return false
-}
-
-/** Moves every agentlore@x.y.z pin forward to ver (never backward). @param {string} text @param {string} ver */
-const bumpPins = (text, ver) => text.replace(PIN, (m, v) => (newer(ver, v) ? `agentlore@${ver}` : m))
-
 /** SPEC "Init": CLAUDE.md or .claude/ -> claude; AGENTS.md -> agents; ...; none -> claude, agents. @param {string} root */
 function detectTargets(root) {
   const has = (/** @type {string} */ rel) => existsSync(join(root, rel))
@@ -84,54 +69,37 @@ function defaultBranch(root) {
 }
 
 /**
- * Adds the agentlore SessionStart/SessionEnd hooks, or moves their version pins forward. Everything else is kept.
- * @param {Record<string, any>} settings @param {string} ver @returns {boolean} changed
+ * New text for .claude/settings.json, or null when it needs no change. Only agentlore's own hook entries are added or
+ * upgraded, as a text edit: the rest of the file stays byte for byte (see src/settings.js).
+ * @param {string} root @param {string} ver
  */
-function mergeHooks(settings, ver) {
-  let changed = false
-  if (settings.hooks == null) settings.hooks = {}
-  if (!isObject(settings.hooks)) throw new Error('"hooks" is not an object')
-  for (const [event, sub] of HOOK_EVENTS) {
-    if (settings.hooks[event] == null) settings.hooks[event] = []
-    const groups = settings.hooks[event]
-    if (!Array.isArray(groups)) throw new Error(`"hooks.${event}" is not a list`)
-    const own = groups.flatMap((g) => (isObject(g) && Array.isArray(g.hooks) ? g.hooks : []))
-      .filter((h) => isObject(h) && typeof h.command === 'string' && OWN_HOOK.test(h.command))
-    if (!own.length) {
-      groups.push({ hooks: [{ type: 'command', command: `npx -y agentlore@${ver} hook ${sub}`, timeout: 15 }] })
-      changed = true
-    }
-    for (const h of own) {
-      const next = bumpPins(h.command, ver)
-      if (next !== h.command) { h.command = next; changed = true }
-    }
-  }
-  return changed
-}
-
-/** New text for .claude/settings.json, or null when it needs no change. @param {string} root @param {string} ver */
 function planSettings(root, ver) {
   const file = join(root, SETTINGS)
-  const cur = existsSync(file) ? readFileSync(file, 'utf8').replace(/^﻿/, '') : null
-  /** @type {any} */
-  let settings = {}
-  if (cur !== null && cur.trim()) {
-    try { settings = JSON.parse(cur) } catch { throw new Error(`${SETTINGS} is not valid JSON; fix it or run with --no-hooks`) }
-  }
-  if (!isObject(settings)) throw new Error(`${SETTINGS} is not a JSON object; fix it or run with --no-hooks`)
+  const cur = existsSync(file) ? readFileSync(file, 'utf8') : null
   try {
-    if (!mergeHooks(settings, ver) && cur !== null) return null
+    return installHooks(cur, ver)
   } catch (e) {
-    throw new Error(`${SETTINGS}: ${e instanceof Error ? e.message : e}; fix it or run with --no-hooks`)
+    const msg = e instanceof Error ? e.message : String(e)
+    const next = /^could /.test(msg) ? 'add the agentlore hooks by hand, or run with --no-hooks' : 'fix it or run with --no-hooks'
+    throw new Error(`${SETTINGS}${/^(is|could) /.test(msg) ? ' ' : ': '}${msg}; ${next}`)
   }
-  const indent = cur?.match(/\n([ \t]+)"/)?.[1] || 2
-  return JSON.stringify(settings, null, indent) + (cur && !cur.endsWith('\n') ? '' : '\n')
+}
+
+/** The workflow file init writes for version `ver`. @param {string} ver */
+export const workflowText = (ver) => readFileSync(TEMPLATE, 'utf8').replaceAll('{{version}}', ver)
+
+/** True when `text` is the workflow init generates, for any pinned version (line endings aside). @param {string} text */
+export function isGeneratedWorkflow(text) {
+  const [head, ...rest] = readFileSync(TEMPLATE, 'utf8').split('{{version}}')
+  const esc = (/** @type {string} */ s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(`^${[head, ...rest].map(esc).join('\\d+\\.\\d+\\.\\d+[0-9A-Za-z.+-]*')}$`)
+  return re.test(String(text).replace(/\r\n/g, '\n'))
 }
 
 /** @param {string} root @param {string} ver */
 function planWorkflow(root, ver) {
   const file = join(root, WORKFLOW)
-  if (!existsSync(file)) return readFileSync(TEMPLATE, 'utf8').replaceAll('{{version}}', ver)
+  if (!existsSync(file)) return workflowText(ver)
   return bumpPins(readFileSync(file, 'utf8'), ver)
 }
 
@@ -237,6 +205,11 @@ export async function run(args, ctx) {
   const ver = version()
 
   // Read and check everything first, so a broken file stops init before anything is written.
+  // Nothing is written through a symlink that leaves the repository (a committed `.claude -> ~/.claude`, say).
+  const writes = ['.agentlore/config.json', '.agentlore/README.md', ...(flags['no-hooks'] ? [] : [SETTINGS]), ...(flags['no-ci'] ? [] : [WORKFLOW])]
+  for (const rel of writes) {
+    try { resolveInside(root, join(root, rel)) } catch (e) { return fail(`${e instanceof Error ? e.message : e}; nothing was changed`) }
+  }
   const cfgPath = configFile(root)
   const existingCfg = existsSync(cfgPath) ? readJson(cfgPath, INVALID) : null
   if (existingCfg === INVALID || (existingCfg !== null && !isObject(existingCfg))) return fail('.agentlore/config.json is not valid JSON; fix it and run again')
@@ -269,7 +242,7 @@ export async function run(args, ctx) {
     const file = join(root, rel)
     const cur = existsSync(file) ? readFileSync(file, 'utf8') : null
     if (cur === text) return
-    writeFileAtomic(file, text)
+    safeWrite(root, rel, text) // a symlink inside the repo is written at its target and kept
     record(rel, cur === null)
   }
 

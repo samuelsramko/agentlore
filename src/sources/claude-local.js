@@ -1,6 +1,7 @@
 // Source "claude-local": <root>/CLAUDE.local.md, plus <claudeDir>/CLAUDE.md when capture.includeUserLevel is true.
 // Bullet items and short paragraphs become candidates; the agentlore block itself is skipped.
 import { join } from 'node:path'
+import { privacyOptIn } from '../config.js'
 import { claudeDir } from '../paths.js'
 import { displayPath, extractItems, readSource, splitLearning } from './common.js'
 
@@ -20,7 +21,8 @@ export function itemsToCandidates(text, origin) {
  */
 export async function collect(root, config, state, opts = {}) {
   const list = [{ file: join(root, 'CLAUDE.local.md'), source: 'local' }]
-  if (config?.capture?.includeUserLevel) list.push({ file: join(claudeDir(), 'CLAUDE.md'), source: 'user' })
+  // Team config AND this developer's local opt-in ($AGENTLORE_HOME/config.json or AGENTLORE_INCLUDE_USER_LEVEL=1).
+  if (privacyOptIn(config, 'includeUserLevel')) list.push({ file: join(claudeDir(), 'CLAUDE.md'), source: 'user' })
   /** @type {import('./common.js').RawCandidate[]} */
   const candidates = []
   /** @type {Record<string,string>} */

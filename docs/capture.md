@@ -56,7 +56,8 @@ since the last run is not parsed again, so a normal run takes a few tens of mill
   or look personal: career and salary, health, family, or text that names people ("Alex asked...", "ping Robin").
 - **Origins are anonymized.** A candidate records the tool, the source and the file, with the Claude project folder
   (which contains your absolute path) shown as `<project>` and your home as `~`.
-- **Transcripts go only to your own `claude` CLI**, and only when `capture.transcripts` is true. The turns are
+- **Transcripts go only to your own `claude` CLI**, and only when `capture.transcripts` is true in the team config
+  and you opted in yourself (see "Private data needs your own opt-in"). The turns are
   scrubbed before they are sent. The nested `claude -p` runs with no tools, no hooks, no MCP servers and no saved
   session, from a temporary folder, with `AGENTLORE_NESTED=1` so agentlore's own hooks cannot start a loop. It uses your
   Claude account, like any other session. Its answer is scrubbed and filtered like every other candidate.
@@ -79,8 +80,23 @@ In `.agentlore/config.json` (shared by the team):
 ```
 
 - Remove an id from `sources` to stop reading that source.
-- `transcripts: true` turns the transcript source on (off by default).
-- `includeUserLevel: true` adds `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (off by default).
+- `transcripts: true` allows the transcript source (off by default).
+- `includeUserLevel: true` allows `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (off by default).
+
+### Private data needs your own opt-in
+
+`transcripts` and `includeUserLevel` read your private data, and `.agentlore/config.json` is shared: one merged pull
+request changes it for everyone. So the shared setting only allows them. Each takes effect on your machine only when
+you also turn it on yourself, in your own `$AGENTLORE_HOME/config.json` (default `~/.agentlore/config.json`, never
+committed):
+
+```json
+{ "capture": { "transcripts": true, "includeUserLevel": true } }
+```
+
+or with the environment variables `AGENTLORE_TRANSCRIPTS=1` and `AGENTLORE_INCLUDE_USER_LEVEL=1` (`=0` turns one off
+again, whatever the file says). Without your opt-in, agentlore never reads your transcripts or user-level files, even
+when the team config enables them.
 
 To drop a single candidate before it is promoted, delete its file in
 `~/.agentlore/state/<repoKey>/inbox/`. `agentlore status` shows the inbox.

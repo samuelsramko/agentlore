@@ -77,7 +77,7 @@ test('paused hook does not start a background run', () => {
 })
 
 test('withoutHooks and withoutBlock helpers', () => {
-  assert.equal(withoutHooks('{"hooks":{"SessionEnd":[{"hooks":[{"type":"command","command":"npx -y agentlore@0.1.0 hook session-end"}]}]}}'), '{}\n')
+  assert.equal(withoutHooks('{"hooks":{"SessionEnd":[{"hooks":[{"type":"command","command":"npx -y agentlore@0.1.0 hook session-end"}]}]}}'), '{}') // no newline was there
   assert.equal(withoutHooks('{"a":1}'), null)
   assert.equal(withoutBlock('A\n\n<!-- agentlore:begin -->\nx\n<!-- agentlore:end -->\n'), 'A\n')
   assert.equal(withoutBlock('<!-- agentlore:begin -->\nx\n<!-- agentlore:end -->\n'), '')
