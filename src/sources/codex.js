@@ -15,12 +15,14 @@
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { codexDir, home } from '../paths.js'
-import { displayPath, isDir, oneLine, readSource, repoRoots, splitLearning } from './common.js'
+import { MAX_SOURCE_BYTES, displayPath, isDir, oneLine, readSource, repoRoots, skippedNote, splitLearning, takeBudget } from './common.js'
 import { itemsToCandidates } from './claude-local.js'
 
 export const id = 'codex'
 
 const SKIP_DIRS = new Set(['.git', 'rollout_summaries', 'skills'])
+// The consolidated MEMORY.md holds every project's memories, so it may be larger than a single local file.
+const MAX_MEMORY_BYTES = 4 * MAX_SOURCE_BYTES
 
 /** MEMORY.md files under a memories root (depth <= 3). @param {string} dir @param {number} [depth] @returns {string[]} */
 function memoryFiles(dir, depth = 0) {
@@ -56,7 +58,7 @@ export function cwdInRepo(cwd, roots) {
 
 /** @param {string} kind @param {string} text */
 function bulletText(kind, text) {
-  let t = oneLine(text).replace(/\s*\[Task[^\]]*\]/gi, '').trim()
+  let t = oneLine(text).replace(/\s*\[Task[^\][]*\]/gi, '').trim() // no `[` inside: an unclosed "[Task" scans to the next one only
   if (/^related skill\b/i.test(t)) return ''
   if (kind === 'prefs') {
     const arrow = t.split(/\s*(?:->|→|=>)\s*/)
@@ -90,7 +92,7 @@ export function parseCodexMemory(text, roots) {
     let cur = null
     const flush = () => { if (cur !== null && kind) { const t = bulletText(kind, cur); if (t) out.push({ text: t, scope }) } cur = null }
     for (const line of block.split('\n')) {
-      const h2 = line.match(/^##\s+(.*)$/)
+      const h2 = line.match(/^##\s+([\s\S]*)/)
       if (h2) {
         flush()
         const h = h2[1].trim().toLowerCase()
@@ -101,7 +103,7 @@ export function parseCodexMemory(text, roots) {
       }
       if (!kind) continue
       if (/^#/.test(line) || !line.trim()) { flush(); continue }
-      const b = line.match(/^(\s*)[-*+]\s+(.*)$/)
+      const b = line.match(/^(\s*)[-*+]\s+([\s\S]*)/)
       if (b && b[1].length < 2) { flush(); cur = b[2]; continue }
       if (cur !== null) cur += (b ? '; ' : ' ') + (b ? b[2] : line.trim())
     }
@@ -121,15 +123,18 @@ export async function collect(root, config, state, opts = {}) {
   const hashes = {}
   let files = 0
   let unchanged = 0
+  let skipped = 0
   const base = codexDir()
   if (!isDir(base)) return { candidates, hashes, files, unchanged, skipped: 'no Codex home' }
   const roots = repoRoots(root)
   for (const file of [...memoryFiles(join(base, 'memories')), ...memoryFiles(join(base, 'memories_v2'))]) {
-    const src = readSource(file, state, opts)
+    const src = readSource(file, state, { ...opts, maxBytes: MAX_MEMORY_BYTES })
     if (!src) continue
+    if (src.tooLarge) { skipped++; continue }
     files++
+    if (!src.changed) { hashes[file] = src.hash; unchanged++; continue }
+    if (!takeBudget(state, src.text)) { skipped++; continue }
     hashes[file] = src.hash
-    if (!src.changed) { unchanged++; continue }
     for (const { text, scope } of parseCodexMemory(src.text, roots)) {
       const l = splitLearning(text)
       if (l.title) candidates.push({ ...l, scope, origin: { tool: 'codex', source: 'memory', file: displayPath(file) } })
@@ -138,12 +143,16 @@ export async function collect(root, config, state, opts = {}) {
   if (config?.capture?.includeUserLevel) {
     const file = join(base, 'AGENTS.md')
     const src = readSource(file, state, opts)
-    if (src) {
+    if (src?.tooLarge) skipped++
+    else if (src) {
       files++
-      hashes[file] = src.hash
-      if (!src.changed) unchanged++
-      else candidates.push(...itemsToCandidates(src.text, { tool: 'codex', source: 'user', file: displayPath(file) }))
+      if (!src.changed) { hashes[file] = src.hash; unchanged++ }
+      else if (!takeBudget(state, src.text)) skipped++
+      else {
+        hashes[file] = src.hash
+        candidates.push(...itemsToCandidates(src.text, { tool: 'codex', source: 'user', file: displayPath(file) }))
+      }
     }
   }
-  return { candidates, hashes, files, unchanged }
+  return { candidates, hashes, files, unchanged, ...skippedNote(skipped) }
 }

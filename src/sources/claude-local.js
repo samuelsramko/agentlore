@@ -2,7 +2,7 @@
 // Bullet items and short paragraphs become candidates; the agentlore block itself is skipped.
 import { join } from 'node:path'
 import { claudeDir } from '../paths.js'
-import { displayPath, extractItems, readSource, splitLearning } from './common.js'
+import { displayPath, extractItems, readSource, skippedNote, splitLearning, takeBudget } from './common.js'
 
 export const id = 'claude-local'
 
@@ -27,13 +27,16 @@ export async function collect(root, config, state, opts = {}) {
   const hashes = {}
   let files = 0
   let unchanged = 0
+  let skipped = 0
   for (const { file, source } of list) {
     const src = readSource(file, state, opts)
     if (!src) continue
+    if (src.tooLarge) { skipped++; continue }
     files++
+    if (!src.changed) { hashes[file] = src.hash; unchanged++; continue }
+    if (!takeBudget(state, src.text)) { skipped++; continue }
     hashes[file] = src.hash
-    if (!src.changed) { unchanged++; continue }
     candidates.push(...itemsToCandidates(src.text, { tool: 'claude-code', source, file: displayPath(file, root) }))
   }
-  return { candidates, hashes, files, unchanged }
+  return { candidates, hashes, files, unchanged, ...skippedNote(skipped) }
 }
