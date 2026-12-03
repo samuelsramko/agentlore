@@ -3,33 +3,41 @@
 // it (CRLF line endings, number spellings such as 1.0 or 12345678901234567890, duplicate keys, empty arrays, key
 // order, indentation). After editing, the result must parse to exactly the expected data, or the edit is refused.
 import { isDeepStrictEqual } from 'node:util'
+import { PACKAGE } from './cli.js'
 
 export const SETTINGS = '.claude/settings.json'
 /** Claude Code event -> `agentlore hook` subcommand. */
 export const HOOK_EVENTS = /** @type {const} */ ([['SessionStart', 'session-start'], ['SessionEnd', 'session-end']])
-/** Our own hook entries: "agentlore hook", with an optional version pin or a .js path, in any wrapping. */
-export const OWN_HOOK = /\bagentlore(?:@\S+|\.js)?\s+hook\b/
-const PIN = /\bagentlore@(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)/g
+/** PACKAGE as a regular expression source (it holds '@' and '/'). */
+const PKG = PACKAGE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+/**
+ * The package in a version pin: PACKAGE, or the unscoped `agentlore` that builds before the scoped npm name wrote (no
+ * npm package of ours has that name, so init rewrites those pins to PACKAGE).
+ */
+const PINNED = `(?:${PKG}|(?<![\\w@/.-])agentlore)`
+/** Our own hook entries: "agentlore hook" (the command or bin/agentlore.js) or PACKAGE, with an optional version pin, in any wrapping. */
+export const OWN_HOOK = new RegExp(`(?:${PKG}|\\bagentlore)(?:@\\S+|\\.js)?\\s+hook\\b`)
+const PIN = new RegExp(`${PINNED}@(\\d+\\.\\d+\\.\\d+[0-9A-Za-z.+-]*)`, 'g')
 /** The project's own agentlore (a devDependency), as the local-first hook command runs it. */
 const LOCAL_BIN = '"$CLAUDE_PROJECT_DIR/node_modules/.bin/agentlore"'
 /** The commands init installs, now and in earlier versions (the npx one also without the silencing wrapper). */
 const INSTALLED = [
-  /^npx -y agentlore@(?<ver>\S+) hook (?<sub>session-start|session-end)(?: 2>\/dev\/null \|\| true)?$/,
-  /^if \[ -x "\$CLAUDE_PROJECT_DIR\/node_modules\/\.bin\/agentlore" \]; then "\$CLAUDE_PROJECT_DIR\/node_modules\/\.bin\/agentlore" hook (?<sub>session-start|session-end); else npx -y agentlore@(?<ver>[^\s;]+) hook \k<sub>; fi 2>\/dev\/null \|\| true$/,
+  new RegExp(String.raw`^npx -y ${PINNED}@(?<ver>\S+) hook (?<sub>session-start|session-end)(?: 2>\/dev\/null \|\| true)?$`),
+  new RegExp(String.raw`^if \[ -x "\$CLAUDE_PROJECT_DIR\/node_modules\/\.bin\/agentlore" \]; then "\$CLAUDE_PROJECT_DIR\/node_modules\/\.bin\/agentlore" hook (?<sub>session-start|session-end); else npx -y ${PINNED}@(?<ver>[^\s;]+) hook \k<sub>; fi 2>\/dev\/null \|\| true$`),
 ]
 
 /**
  * The command init installs for one hook. `2>/dev/null || true` keeps a failing `npx` (offline, registry down) silent
  * and exit 0, so Claude Code never shows a "hook failed" notice; stdout is untouched, so SessionStart's JSON still
  * reaches Claude Code. (Claude Code runs shell-form hooks with sh, or Git Bash on Windows.)
- * With `local` (agentlore is a dependency in the repo's package.json) the command runs the installed
+ * With `local` (PACKAGE is a dependency in the repo's package.json) the command runs the installed
  * node_modules/.bin/agentlore when it is there, about 50 ms instead of npx's 0.2 to 0.8 s and no registry lookup,
  * and falls back to the pinned npx (a fresh clone before `npm install`, or CLAUDE_PROJECT_DIR unset).
  * @param {string} ver @param {string} sub @param {boolean} [local]
  */
 export const hookCommand = (ver, sub, local = false) => local
-  ? `if [ -x ${LOCAL_BIN} ]; then ${LOCAL_BIN} hook ${sub}; else npx -y agentlore@${ver} hook ${sub}; fi 2>/dev/null || true`
-  : `npx -y agentlore@${ver} hook ${sub} 2>/dev/null || true`
+  ? `if [ -x ${LOCAL_BIN} ]; then ${LOCAL_BIN} hook ${sub}; else npx -y ${PACKAGE}@${ver} hook ${sub}; fi 2>/dev/null || true`
+  : `npx -y ${PACKAGE}@${ver} hook ${sub} 2>/dev/null || true`
 
 /** True when version a is newer than b (numeric major.minor.patch). @param {string} a @param {string} b */
 export function newer(a, b) {
@@ -39,8 +47,11 @@ export function newer(a, b) {
   return false
 }
 
-/** Moves every agentlore@x.y.z pin forward to ver (never backward). @param {string} text @param {string} ver */
-export const bumpPins = (text, ver) => text.replace(PIN, (m, v) => (newer(ver, v) ? `agentlore@${ver}` : m))
+/**
+ * Moves every PACKAGE@x.y.z pin forward to ver (never backward); a pin on the unscoped name (see PINNED) becomes PACKAGE.
+ * @param {string} text @param {string} ver
+ */
+export const bumpPins = (text, ver) => text.replace(PIN, (_, v) => `${PACKAGE}@${newer(ver, v) ? ver : v}`)
 
 /** The version and subcommand of a command init installed (any shape), or null for anything else. @param {string} cmd */
 export function parseInstalled(cmd) {
@@ -54,13 +65,12 @@ export function parseInstalled(cmd) {
 /**
  * What an own hook command should become: an installed command (any earlier shape) gets the current shape (npx, or
  * local-first with `local`) and version, unless a newer agentlore installed it; anything else (a hand-written command)
- * only gets its pins moved forward.
+ * and a newer agentlore's command only get their pins moved forward (see bumpPins).
  * @param {string} cmd @param {string} ver @param {boolean} [local]
  */
 export function upgradeCommand(cmd, ver, local = false) {
   const m = parseInstalled(cmd)
-  if (m) return newer(m.ver, ver) ? cmd : hookCommand(ver, m.sub, local)
-  return bumpPins(cmd, ver)
+  return m && !newer(m.ver, ver) ? hookCommand(ver, m.sub, local) : bumpPins(cmd, ver)
 }
 
 /** @param {any} v @returns {v is Record<string, any>} */

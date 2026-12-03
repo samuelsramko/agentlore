@@ -29,7 +29,7 @@ test('init, pause, resume, uninstall round trip keeps the user\'s own content', 
   const { root, cli } = sandbox()
   assert.equal(cli('init').status, 0)
   assert.ok(existsSync(join(root, '.github', 'workflows', 'agentlore.yml')))
-  assert.match(readFileSync(join(root, '.claude', 'settings.json'), 'utf8'), /agentlore@[\d.]+ hook session-start/)
+  assert.match(readFileSync(join(root, '.claude', 'settings.json'), 'utf8'), /npx -y @samthebuilder\/agentlore@[\d.]+ hook session-start/)
 
   const p = cli('pause')
   assert.equal(p.status, 0)
@@ -77,7 +77,7 @@ test('paused hook does not start a background run', () => {
 })
 
 test('withoutHooks and withoutBlock helpers', () => {
-  assert.equal(withoutHooks('{"hooks":{"SessionEnd":[{"hooks":[{"type":"command","command":"npx -y agentlore@0.1.0 hook session-end"}]}]}}'), '{}') // no newline was there
+  assert.equal(withoutHooks('{"hooks":{"SessionEnd":[{"hooks":[{"type":"command","command":"npx -y @samthebuilder/agentlore@0.1.0 hook session-end"}]}]}}'), '{}') // no newline was there
   assert.equal(withoutHooks('{"a":1}'), null)
   assert.equal(withoutBlock('A\n\n<!-- agentlore:begin -->\nx\n<!-- agentlore:end -->\n'), 'A\n')
   assert.equal(withoutBlock('<!-- agentlore:begin -->\nx\n<!-- agentlore:end -->\n'), '')

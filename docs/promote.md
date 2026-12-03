@@ -94,7 +94,7 @@ fetches the branch and adds to it. Without an `origin` remote, a manual promote 
 - `origin/<base>` already has `.agentlore/config.json` (the setup pull request is merged).
 
 While you are paused (`agentlore pause`), the hooks do not start the background run at all. Results and errors are
-written to `log.jsonl`. `npx agentlore status` shows them and says why auto-promote is not running when it is not.
+written to `log.jsonl`. `npx @samthebuilder/agentlore status` shows them and says why auto-promote is not running when it is not.
 
 ## Configuration (`.agentlore/config.json`)
 
@@ -115,7 +115,7 @@ written to `log.jsonl`. `npx agentlore status` shows them and says why auto-prom
 - **Yourself only:** `agentlore pause` stops the background capture and promote for you in this repository;
   `agentlore resume` turns them back on. See [pause.md](pause.md).
 - **Whole team:** set `"promote": { "auto": false }` and commit it. Learnings keep collecting in each developer's
-  private inbox; nothing leaves the machine until someone runs `npx agentlore promote`.
+  private inbox; nothing leaves the machine until someone runs `npx @samthebuilder/agentlore promote`.
 - **One learning:** delete its file from the pull request, or close the pull request. A closed pull request's
   learnings are not proposed again.
 

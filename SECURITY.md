@@ -69,8 +69,9 @@ The Claude Code hooks run agentlore as the developer, with access to their files
 What agentlore does:
 
 - The hook command pins an exact version for `npx`, never a range.
-- With `agentlore` in `package.json`, init installs a local-first command: it runs `$CLAUDE_PROJECT_DIR/node_modules/.bin/agentlore` when that file exists, and the pinned `npx` otherwise. That binary is whatever your package manager installed, so it is as trustworthy as your lockfile and your other dependencies; review changes to them like code.
+- With `@samthebuilder/agentlore` in `package.json`, init installs a local-first command: it runs `$CLAUDE_PROJECT_DIR/node_modules/.bin/agentlore` when that file exists, and the pinned `npx` otherwise. That binary is whatever your package manager installed, so it is as trustworthy as your lockfile and your other dependencies; review changes to them like code.
 - agentlore has zero runtime dependencies and no install scripts, so there are no transitive packages to compromise.
+- The npm package is `@samthebuilder/agentlore`; `agentlore` is only the command it installs. Every `npx` command and hint agentlore writes names the scoped package, because `npx` with the bare name and no local install would fetch whatever npm package is called `agentlore`, which is not this one.
 - Apart from their own background process, hooks run only `git`, `gh` and, with transcript capture on, `claude`. They read the configured sources, write the inbox, the state and a temporary worktree, always exit 0, and never block a session.
 
 What you can add: organizations that manage Claude Code centrally can restrict which hooks run (for example with the `allowManagedHooksOnly` managed setting) and allow agentlore explicitly.

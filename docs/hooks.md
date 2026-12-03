@@ -1,6 +1,6 @@
 # Hooks: the autonomous loop
 
-After `npx agentlore init`, nobody has to run agentlore by hand. Two Claude Code hooks (and, optionally, a git hook) do the work:
+After `npx @samthebuilder/agentlore init`, nobody has to run agentlore by hand. Two Claude Code hooks (and, optionally, a git hook) do the work:
 
 ```
 session starts ──> agentlore hook session-start   (reads only; gives the agent newer team rules and conflicts, tells you about a new PR once)
@@ -19,22 +19,22 @@ Loop guards: `hook` and `background` exit at once when `AGENTLORE_NESTED` is set
 
 ```json
 { "hooks": {
-  "SessionStart": [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-start 2>/dev/null || true", "timeout": 15 }] }],
-  "SessionEnd":   [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-end 2>/dev/null || true", "timeout": 15 }] }]
+  "SessionStart": [{ "hooks": [{ "type": "command", "command": "npx -y @samthebuilder/agentlore@<version> hook session-start 2>/dev/null || true", "timeout": 15 }] }],
+  "SessionEnd":   [{ "hooks": [{ "type": "command", "command": "npx -y @samthebuilder/agentlore@<version> hook session-end 2>/dev/null || true", "timeout": 15 }] }]
 } }
 ```
 
-When the repository's `package.json` lists `agentlore` as a dependency or devDependency, init installs a local-first command instead:
+When the repository's `package.json` lists `@samthebuilder/agentlore` as a dependency or devDependency, init installs a local-first command instead:
 
 ```sh
-if [ -x "$CLAUDE_PROJECT_DIR/node_modules/.bin/agentlore" ]; then "$CLAUDE_PROJECT_DIR/node_modules/.bin/agentlore" hook session-start; else npx -y agentlore@<version> hook session-start; fi 2>/dev/null || true
+if [ -x "$CLAUDE_PROJECT_DIR/node_modules/.bin/agentlore" ]; then "$CLAUDE_PROJECT_DIR/node_modules/.bin/agentlore" hook session-start; else npx -y @samthebuilder/agentlore@<version> hook session-start; fi 2>/dev/null || true
 ```
 
 It runs the installed binary and falls back to the pinned `npx` in a clone without `node_modules` (or when `CLAUDE_PROJECT_DIR` is unset). Running init again switches between the two shapes when you add or remove the dependency, and moves the version pin forward. `status` and `uninstall` recognize both.
 
 ### What they cost
 
-Claude Code waits for SessionStart hooks before it sends the first prompt, and the hooks run at every session start and end. agentlore itself answers in about 50 ms. Starting it through `npx -y agentlore@<version>` adds a few hundred milliseconds even when npm has the package cached, and more when npm has to ask the registry. The local-first command avoids that once `npm install` has run, which is why `npm i -D agentlore` is recommended.
+Claude Code waits for SessionStart hooks before it sends the first prompt, and the hooks run at every session start and end. agentlore itself answers in about 50 ms. Starting it through `npx -y @samthebuilder/agentlore@<version>` adds a few hundred milliseconds even when npm has the package cached, and more when npm has to ask the registry. The local-first command avoids that once `npm install` has run, which is why `npm i -D @samthebuilder/agentlore` is recommended.
 
 The `timeout` matters for SessionEnd: Claude Code gives SessionEnd hooks 1.5 seconds by default, and a per-hook `timeout` raises that budget, so the 15 leaves time for `npx`.
 
@@ -69,11 +69,11 @@ After a background run opened or updated your pull request, the next session sta
 agentlore opened draft PR #7 with 2 learnings from your coding agent: https://github.com/example/app/pull/7
 ```
 
-The first note also says how to preview the next one (`npx agentlore promote --dry-run`) and how to stop (`npx agentlore pause`). Runs older than 7 days are never announced, and there is no note after a compaction. It reads only `log.jsonl` and `state.json` and never calls `gh`; `notice.json` in the state dir remembers what was announced.
+The first note also says how to preview the next one (`npx @samthebuilder/agentlore promote --dry-run`) and how to stop (`npx @samthebuilder/agentlore pause`). Runs older than 7 days are never announced, and there is no note after a compaction. It reads only `log.jsonl` and `state.json` and never calls `gh`; `notice.json` in the state dir remembers what was announced.
 
 When everything is current, nothing conflicts and there is nothing to announce, the hook prints nothing. It answers within about 1.1 s. It also installs or removes the git post-commit hook to match `hooks.gitPostCommit` (see below).
 
-Run `npx agentlore compile` when you want the files on disk updated.
+Run `npx @samthebuilder/agentlore compile` when you want the files on disk updated.
 
 ## session-end
 
@@ -87,7 +87,7 @@ The payload carries `transcript_path`, `cwd` and `reason` (`clear`, `resume`, `l
 4. Appends one line to `log.jsonl` (`ts`, `event`, `captured`, `promoted`, `promote`, `error`). The log never contains learning text.
 5. Releases the lock. The whole run is capped at 9 minutes, and it runs at low CPU priority.
 
-Errors are written to the log, never to your terminal. `npx agentlore status` shows the last run, and why auto-promote is not running when it is not (paused, turned off, `.agentlore/` not on the base branch yet, `gh` not found, or a failed run).
+Errors are written to the log, never to your terminal. `npx @samthebuilder/agentlore status` shows the last run, and why auto-promote is not running when it is not (paused, turned off, `.agentlore/` not on the base branch yet, `gh` not found, or a failed run).
 
 ## Optional: the git post-commit hook
 
@@ -109,7 +109,7 @@ Set `"hooks": { "gitPostCommit": true }` in `.agentlore/config.json` to also run
 
 ## Pausing and uninstalling
 
-- **Yourself only:** `npx agentlore pause` stops the background runs for you in this repository; your agent still gets the team context at session start. `npx agentlore resume` turns them back on. See [pause.md](pause.md).
-- **Stop opening pull requests (whole team):** set `"promote": { "auto": false }` in `.agentlore/config.json` and commit it. Capture still fills each developer's local inbox; `npx agentlore promote` still works by hand.
-- **Uninstall (whole team):** `npx agentlore uninstall` removes the hook entries, the workflow, the generated blocks and this clone's post-commit hook; commit the result. The post-commit hook lives in each clone's `.git/hooks`, so if you used it, set `hooks.gitPostCommit` to `false` first and let each developer's next session start remove it, or have each developer run `agentlore uninstall` (or delete `.git/hooks/post-commit` and rename `post-commit.agentlore-prev` back). See [uninstall.md](uninstall.md).
-- **Remove local data:** `agentlore uninstall --purge`, or delete the state dir shown by `npx agentlore status --json`.
+- **Yourself only:** `npx @samthebuilder/agentlore pause` stops the background runs for you in this repository; your agent still gets the team context at session start. `npx @samthebuilder/agentlore resume` turns them back on. See [pause.md](pause.md).
+- **Stop opening pull requests (whole team):** set `"promote": { "auto": false }` in `.agentlore/config.json` and commit it. Capture still fills each developer's local inbox; `npx @samthebuilder/agentlore promote` still works by hand.
+- **Uninstall (whole team):** `npx @samthebuilder/agentlore uninstall` removes the hook entries, the workflow, the generated blocks and this clone's post-commit hook; commit the result. The post-commit hook lives in each clone's `.git/hooks`, so if you used it, set `hooks.gitPostCommit` to `false` first and let each developer's next session start remove it, or have each developer run `agentlore uninstall` (or delete `.git/hooks/post-commit` and rename `post-commit.agentlore-prev` back). See [uninstall.md](uninstall.md).
+- **Remove local data:** `agentlore uninstall --purge`, or delete the state dir shown by `npx @samthebuilder/agentlore status --json`.

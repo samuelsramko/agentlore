@@ -69,13 +69,14 @@ your own CI with a token that can push; it pushes the branch and prints a compar
 ## The workflow init installs
 
 This is the file for agentlore 0.1.0. init writes it with the version that runs it. Running init again only moves the
-`agentlore@<version>` pins forward; your other edits stay.
+`@samthebuilder/agentlore@<version>` pins forward; your other edits stay.
 
 ```yaml
 # Installed by agentlore init. Checks the team context on pull requests, keeps
 # the generated instruction files (CLAUDE.md, AGENTS.md...) up to date after
 # merges, and opens or updates one review issue a week. Running agentlore init
-# again only moves the agentlore@<version> pins forward; your other edits stay.
+# again only moves the @samthebuilder/agentlore@<version> pins forward; your
+# other edits stay.
 name: agentlore
 
 on:
@@ -124,8 +125,8 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: npx -y agentlore@0.1.0 lint
-      - run: npx -y agentlore@0.1.0 compile --check --base HEAD^1
+      - run: npx -y @samthebuilder/agentlore@0.1.0 lint
+      - run: npx -y @samthebuilder/agentlore@0.1.0 compile --check --base HEAD^1
 
   # After a merge to the default branch: regenerate the instruction files and
   # open or update ONE pull request (branch agentlore/compile) holding only
@@ -153,7 +154,7 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: npx -y agentlore@0.1.0 compile --pr
+      - run: npx -y @samthebuilder/agentlore@0.1.0 compile --pr
         env:
           GH_TOKEN: ${{ secrets.AGENTLORE_TOKEN || github.token }}
           GIT_AUTHOR_NAME: github-actions[bot]
@@ -176,7 +177,7 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: npx -y agentlore@0.1.0 prune --issue
+      - run: npx -y @samthebuilder/agentlore@0.1.0 prune --issue
         env:
           GH_TOKEN: ${{ github.token }}
 ```
@@ -220,8 +221,8 @@ lines if you prefer to pin agentlore by commit:
 ## Running the same checks locally
 
 ```sh
-npx agentlore lint
-npx agentlore compile --check
+npx @samthebuilder/agentlore lint
+npx @samthebuilder/agentlore compile --check
 ```
 
 `agentlore lint --strict` also fails on warnings. Locally, `compile --check` without `--base` is strict: right after you

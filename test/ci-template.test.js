@@ -29,7 +29,7 @@ function job(name) {
 }
 
 /** Every `agentlore ...` command line in a text, as argv after the binary. @param {string} text */
-const commands = (text) => [...text.matchAll(/(?:npx -y agentlore@\{\{version\}\}|bin\/agentlore\.js"?|node "\$bin") ([^\n;|&]+)/g)]
+const commands = (text) => [...text.matchAll(/(?:npx -y @samthebuilder\/agentlore@\{\{version\}\}|bin\/agentlore\.js"?|node "\$bin") ([^\n;|&]+)/g)]
   .map((m) => m[1].replace(/"\$[A-Z_]+"/g, 'ref').trim().split(/\s+/))
 
 test('the workflow checks pull requests against their base, so .agentlore/ edits alone never fail', () => {
@@ -37,8 +37,8 @@ test('the workflow checks pull requests against their base, so .agentlore/ edits
   assert.match(check, /if: github\.event_name == 'pull_request'/)
   assert.match(check, /fetch-depth: 2/)
   assert.match(check, /persist-credentials: false/)
-  assert.match(check, /npx -y agentlore@\{\{version\}\} lint\n/)
-  assert.match(check, /npx -y agentlore@\{\{version\}\} compile --check --base HEAD\^1\n/)
+  assert.match(check, /npx -y @samthebuilder\/agentlore@\{\{version\}\} lint\n/)
+  assert.match(check, /npx -y @samthebuilder\/agentlore@\{\{version\}\} compile --check --base HEAD\^1\n/)
   assert.doesNotMatch(check, /contents: write|pull-requests: write/)
 })
 
@@ -49,7 +49,7 @@ test('the workflow regenerates the instruction files in one PR after a push to t
   assert.match(compile, /permissions:\n {6}contents: write\n {6}pull-requests: write\n/)
   assert.match(compile, /concurrency:\n {6}group: agentlore-compile\n {6}cancel-in-progress: false/)
   assert.match(compile, /token: \$\{\{ secrets\.AGENTLORE_TOKEN \|\| github\.token \}\}/)
-  assert.match(compile, /npx -y agentlore@\{\{version\}\} compile --pr\n/)
+  assert.match(compile, /npx -y @samthebuilder\/agentlore@\{\{version\}\} compile --pr\n/)
   assert.match(compile, /GH_TOKEN: \$\{\{ secrets\.AGENTLORE_TOKEN \|\| github\.token \}\}/)
   assert.match(compile, /GIT_AUTHOR_NAME: github-actions\[bot\]/)
   // the rest of the workflow stays read-only; the review job runs on the schedule only, never on a push

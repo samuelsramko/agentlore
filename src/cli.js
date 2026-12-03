@@ -214,9 +214,21 @@ export function usageError(command, flags, args) {
   return ''
 }
 
+/** package.json ({} when it cannot be read). @type {Record<string, any>} */
+const MANIFEST = (() => {
+  try { return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) } catch { return {} }
+})()
+
 export function version() {
-  try { return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version } catch { return '0.0.0' }
+  return typeof MANIFEST.version === 'string' ? MANIFEST.version : '0.0.0'
 }
+
+/**
+ * The npm package name, for every package reference agentlore writes or matches (`npx -y <name>@<version>`, hints,
+ * a devDependency). The command it installs is `agentlore` (the bin entry); npx with that bare name and no local
+ * install would fetch whatever npm package is called `agentlore`, which is not this one.
+ */
+export const PACKAGE = typeof MANIFEST.name === 'string' ? MANIFEST.name : '@samthebuilder/agentlore'
 
 /** @param {string[]} argv @returns {Promise<number>} */
 export async function main(argv) {

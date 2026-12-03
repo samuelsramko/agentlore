@@ -4,6 +4,7 @@
 // issue "agentlore: weekly context review". See SPEC.md "Prune" and docs/prune.md.
 import { existsSync, rmSync } from 'node:fs'
 import { basename } from 'node:path'
+import { PACKAGE } from '../cli.js'
 import { compile } from '../compile.js'
 import { asList, isActiveRule } from '../model.js'
 import { ctxDir } from '../paths.js'
@@ -118,7 +119,7 @@ export function issueBody(r, on = today()) {
   section('Stale refs (the rule depends on a file or symbol that is gone)', r.stale.map((s) => `\`${s.id}\`: refs \`${s.ref}\` ${s.reason}`))
   section('Superseded decisions still in use', r.superseded.map((s) => `\`${s.id}\`: ${s.problem}`))
   section('Low-signal rules (seen once, no refs, not updated in a long time)', r.lowSignal.map((l) => `\`${l.id}\`: unchanged since ${l.since} (${l.days} days)`))
-  if (r.deletable) lines.push(`To delete the ${plural(r.deletable, 'expired or duplicate rule')}: run \`npx agentlore prune --write --in-place\` and open a pull request.`)
+  if (r.deletable) lines.push(`To delete the ${plural(r.deletable, 'expired or duplicate rule')}: run \`npx ${PACKAGE} prune --write --in-place\` and open a pull request.`)
   return lines.join('\n').trimEnd() + '\n'
 }
 
