@@ -118,7 +118,7 @@ export function applyCandidates(dir, candidates, fallbackAuthor, opts = {}) {
         match.data.seen = (Number(match.data.seen) || 1) + 1
         match.data.updated = today()
       }
-      if (write) writeFileAtomic(match.file, stringify(match.data, match.body))
+      if (write) writeFileAtomic(match.file, stringify(match.data, match.body), undefined, dir)
       items.push({ ...base, action: 'seen', id: match.id, file: match.rel, seen: Number(match.data.seen) || undefined })
       continue
     }
@@ -292,23 +292,29 @@ export async function promote(root, config, opts = {}) {
     return { ...res, status: 'error', error }
   }
 
-  const prepared = git.fetchBase(root, config, open)
+  let prepared = git.fetchBase(root, config, open)
   if (prepared.error) return fail(prepared.error)
   res.base = prepared.base
-  if (prepared.open) {
-    // One open agentlore PR per author, holding at most maxPerPr learnings: a full PR gets nothing more.
-    res.inPr = git.countChanged(root, `refs/remotes/origin/${prepared.base}`, prepared.start, LEARNING_PATHS)
-    if (res.inPr >= maxPerPr) {
-      if (auto) saveState(root, /** @type {any} */ ({ ...loadState(root), prFullAt: nowIso() }))
-      return { ...res, status: 'full', prUrl: prepared.open.url, branch: prepared.open.branch, reused: true, waiting: candidates.length }
-    }
+  /**
+   * One open agentlore PR per author, holding at most maxPerPr learnings: a full PR gets nothing more.
+   * @param {import('../git.js').Prepared} p @returns {PromoteResult | null}
+   */
+  const whenFull = (p) => {
+    if (!p.open) return null
+    res.inPr = git.countChanged(root, `refs/remotes/origin/${p.base}`, p.start, LEARNING_PATHS)
+    if (res.inPr < maxPerPr) return null
+    if (auto) saveState(root, /** @type {any} */ ({ ...loadState(root), prFullAt: nowIso() }))
+    return { ...res, status: 'full', prUrl: p.open.url, branch: p.open.branch, reused: true, waiting: candidates.length }
   }
+  const full = whenFull(prepared)
+  if (full) return full
 
   /** @type {Candidate[]} */
   let chosen = []
   /** @type {Candidate[]} */
   let known = []
-  const wt = await git.withTempWorktree(root, config, git.newBranchName(prefix, slug), (dir, info) => {
+  /** @param {import('../git.js').Prepared} p */
+  const attempt = (p) => git.withTempWorktree(root, config, git.newBranchName(prefix, slug), (dir, info) => {
     // Pick at most the room left in this PR; known learnings just leave the inbox; the rest wait for the next run.
     const ranked = rankCandidates(dir, candidates, author)
     known = ranked.known
@@ -319,19 +325,33 @@ export async function promote(root, config, opts = {}) {
     const changed = items.filter((i) => i.action !== 'known').length
     if (!changed) return null
     const message = `agentlore: ${learnings(changed)} from ${author}`
-    if (!info.open) return { message, title: message, body: prBody(items, author, { ...cfg, maxPerPr }, res.waiting) }
-    const full = res.waiting ? `\n\n${res.waiting} more waiting in the inbox: this PR is full (\`promote.maxPerPr\` = ${maxPerPr}).` : ''
+    const body = prBody(items, author, { ...cfg, maxPerPr }, res.waiting)
+    if (!info.open) return { message, title: message, body }
+    const fullNote = res.waiting ? `\n\n${res.waiting} more waiting in the inbox: this PR is full (\`promote.maxPerPr\` = ${maxPerPr}).` : ''
     return {
       message,
       title: (w, base) => {
         res.inPr = git.countChanged(w, `refs/remotes/origin/${base}`, 'HEAD', LEARNING_PATHS) || res.inPr + changed
         return `agentlore: ${learnings(res.inPr)} from ${author}`
       },
-      body: '',
-      comment: `agentlore added ${learnings(changed)}:\n\n${itemsTable(items)}${full}\n\nMerge = approve. Edit or delete files in this PR to change them.`,
+      body, // used only when the branch has no PR yet (another run pushed it but did not open one)
+      comment: `agentlore added ${learnings(changed)}:\n\n${itemsTable(items)}${fullNote}\n\nMerge = approve. Edit or delete files in this PR to change them.`,
       updateBody: (body) => body.replace(WAITING, waitingLine(res.waiting, maxPerPr, author)),
     }
-  }, { prepared, sign: !auto, draft: cfg.draft !== false, labels: asList(cfg.labels).filter(Boolean), gh: hasGh })
+  }, { prepared: p, sign: !auto, draft: cfg.draft !== false, labels: asList(cfg.labels).filter(Boolean), gh: hasGh })
+
+  let wt = await attempt(prepared)
+  if (wt.status === 'error' && wt.retryBranch) {
+    // Another run of this author pushed the same branch first. Never open a second branch and PR with the same
+    // learnings: fetch that branch and append to it (learnings it already holds come back as known).
+    const again = git.fetchBase(root, config, { url: '', branch: wt.retryBranch })
+    if (!again.error && again.open) {
+      prepared = again
+      const nowFull = whenFull(again)
+      if (nowFull) return nowFull
+      wt = await attempt(again)
+    }
+  }
 
   if (wt.status === 'error') return fail(wt.error)
   const fps = [...chosen, ...known].map((c) => c.fingerprint)

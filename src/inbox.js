@@ -1,8 +1,9 @@
 // Private per-repo inbox and state under $AGENTLORE_HOME/state/<repoKey>/. See SPEC.md "Local state".
-import { existsSync, readdirSync, rmSync, readFileSync, writeFileSync, appendFileSync, statSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { closeSync, existsSync, openSync, readdirSync, renameSync, rmSync, readFileSync, writeFileSync, writeSync, appendFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir } from './paths.js'
-import { ensurePrivateDir, nowIso, readJson, writeJson } from './util.js'
+import { ensurePrivateDir, nowIso, pidAlive, readJson, writeJson } from './util.js'
 
 /**
  * @typedef {{ fingerprint: string, kind: 'rule'|'decision', title: string, body: string, scope: string[],
@@ -56,16 +57,95 @@ export function logRun(root, entry) {
   } catch {}
 }
 
-/** Takes the background lock; false if another live run holds it (stale after 10 min). @param {string} root */
-export function acquireLock(root) {
-  const file = join(stateDir(root), 'lock')
-  const cur = readJson(file, null)
-  if (cur && Date.now() - Date.parse(cur.ts) < 10 * 60_000) {
-    try { process.kill(cur.pid, 0); return false } catch {}
-  }
-  writeJson(file, { pid: process.pid, ts: nowIso() }, 0o600)
-  return readJson(file, null)?.pid === process.pid
-}
+// --- the background lock ----------------------------------------------------------------------------------------
+// Created with O_EXCL ('wx'), so exactly one of any number of concurrent runs gets it. A stale lock (its pid is dead,
+// or it is older than 10 minutes) is replaced by renaming a temp lock over it, under a short-lived `lock.takeover`
+// guard (also O_EXCL) and only if the lock still holds what was judged stale, so two runs never both take it over.
+
+const LOCK_STALE_MS = 10 * 60_000
+/** An unreadable lock (being written, or left by a crash mid-write) is stale after this long. */
+const BROKEN_LOCK_MS = 30_000
+/** A takeover guard left by a crash is removed after this long. */
+const GUARD_STALE_MS = 30_000
+/** Tokens of the locks this process holds, by lock file. @type {Map<string, string>} */
+const held = new Map()
 
 /** @param {string} root */
-export const releaseLock = (root) => rmSync(join(stateDir(root), 'lock'), { force: true })
+export const lockFile = (root) => join(stateDir(root), 'lock')
+
+/** @param {string} file @returns {{ raw: string, data: any, mtimeMs: number } | null} null when there is no lock */
+function readLock(file) {
+  let raw
+  try { raw = readFileSync(file, 'utf8') } catch (e) { if (/** @type {any} */ (e)?.code === 'ENOENT') return null; throw e }
+  let data = null
+  try { data = JSON.parse(raw) } catch {}
+  let mtimeMs = Date.now()
+  try { mtimeMs = statSync(file).mtimeMs } catch {}
+  return { raw, data, mtimeMs }
+}
+
+/** @param {{ data: any, mtimeMs: number }} lock */
+function isStale(lock) {
+  const ts = Date.parse(lock.data?.ts)
+  if (!lock.data || !Number.isInteger(lock.data.pid) || Number.isNaN(ts)) return Date.now() - lock.mtimeMs > BROKEN_LOCK_MS
+  return Date.now() - ts >= LOCK_STALE_MS || !pidAlive(lock.data.pid)
+}
+
+/**
+ * Replaces a stale lock whose content is still `seen` with `body`, atomically, under the takeover guard.
+ * @param {string} file @param {string} seen @param {string} body @returns {boolean}
+ */
+function takeOver(file, seen, body) {
+  const guard = `${file}.takeover`
+  let fd
+  try { fd = openSync(guard, 'wx', 0o600) } catch (e) {
+    if (/** @type {any} */ (e)?.code === 'EEXIST') {
+      try { if (Date.now() - statSync(guard).mtimeMs > GUARD_STALE_MS) rmSync(guard, { force: true }) } catch {}
+    }
+    return false
+  }
+  try {
+    let now = null
+    try { now = readFileSync(file, 'utf8') } catch {}
+    if (now !== seen) return false // released or taken over since we looked
+    const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+    writeFileSync(tmp, body, { mode: 0o600 })
+    renameSync(tmp, file)
+    return true
+  } finally {
+    try { closeSync(fd) } catch {}
+    rmSync(guard, { force: true })
+  }
+}
+
+/** Takes the background lock; false if another live run holds it (stale after 10 min or when its pid is dead). @param {string} root */
+export function acquireLock(root) {
+  const file = lockFile(root)
+  const token = randomBytes(8).toString('hex')
+  const body = JSON.stringify({ pid: process.pid, ts: nowIso(), token }) + '\n'
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const fd = openSync(file, 'wx', 0o600)
+      try { writeSync(fd, body) } finally { closeSync(fd) }
+      held.set(file, token)
+      return true
+    } catch (e) { if (/** @type {any} */ (e)?.code !== 'EEXIST') throw e }
+    const cur = readLock(file)
+    if (!cur) continue // released in between: try to create it again
+    if (!isStale(cur)) return false
+    if (takeOver(file, cur.raw, body)) { held.set(file, token); return true }
+  }
+  return false
+}
+
+/** Releases the lock, but only while it is still ours (a run that outlived its lock never removes another run's). @param {string} root */
+export function releaseLock(root) {
+  const file = lockFile(root)
+  const token = held.get(file)
+  held.delete(file)
+  if (!token) return
+  try {
+    const cur = readLock(file)
+    if (cur?.data?.pid === process.pid && cur.data.token === token) rmSync(file, { force: true })
+  } catch {}
+}

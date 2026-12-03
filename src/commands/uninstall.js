@@ -1,46 +1,25 @@
 // agentlore uninstall: removes what init and compile set up. Team rules in .agentlore/ stay unless --purge.
-import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, lstatSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { BEGIN, END } from '../compile.js'
 import { stateDir } from '../paths.js'
-import { writeFileAtomic } from '../util.js'
+import { SETTINGS, removeHooks } from '../settings.js'
+import { resolveInside, safeWrite } from '../util.js'
+import { WORKFLOW, isGeneratedWorkflow } from './init.js'
 
 const USAGE = `Usage: agentlore uninstall [--dry-run] [--purge]
 
 Removes the agentlore hooks from .claude/settings.json, the CI workflow, the generated blocks and files,
 and the git post-commit hook. Your rules in .agentlore/ stay; --purge removes them and your local inbox too.`
 
-const OWN_HOOK = /\bagentlore(?:@\S+|\.js)?\s+hook\b/
 const BLOCK_FILES = ['CLAUDE.md', 'AGENTS.md', '.github/copilot-instructions.md']
-const WORKFLOW = '.github/workflows/agentlore.yml'
-const SETTINGS = '.claude/settings.json'
 
-/** @param {any} v */
-const isObject = (v) => v && typeof v === 'object' && !Array.isArray(v)
-
-/** Removes agentlore hook entries; returns the new JSON text or null if nothing changed. @param {string} text */
-export function withoutHooks(text) {
-  let data
-  try { data = JSON.parse(text) } catch { return null }
-  if (!isObject(data) || !isObject(data.hooks)) return null
-  let removed = 0
-  for (const [event, groups] of Object.entries(data.hooks)) {
-    if (!Array.isArray(groups)) continue
-    const kept = []
-    for (const g of groups) {
-      if (!isObject(g) || !Array.isArray(g.hooks)) { kept.push(g); continue }
-      const hooks = g.hooks.filter((h) => !(isObject(h) && typeof h.command === 'string' && OWN_HOOK.test(h.command)))
-      removed += g.hooks.length - hooks.length
-      if (hooks.length) kept.push({ ...g, hooks })
-    }
-    if (kept.length) data.hooks[event] = kept
-    else delete data.hooks[event]
-  }
-  if (!removed) return null
-  if (!Object.keys(data.hooks).length) delete data.hooks
-  const indent = (text.match(/\n([ \t]+)"/) || [, '  '])[1]
-  return JSON.stringify(data, null, indent) + '\n'
-}
+/**
+ * Removes agentlore's hook entries as a text edit (everything else stays byte for byte); returns the new text, or null
+ * if there were none. Throws when they cannot be removed without rewriting the file.
+ * @param {string} text
+ */
+export const withoutHooks = (text) => removeHooks(text)
 
 /** Removes the marked block; returns '' when nothing else is left. @param {string} text */
 export function withoutBlock(text) {
@@ -61,19 +40,41 @@ export async function run(args, ctx) {
   const removed = []
   /** @type {string[]} */
   const edited = []
+  /** @type {Array<{ path: string, reason: string }>} */
+  const kept = []
+  /** @param {unknown} e */
+  const why = (e) => (e instanceof Error ? e.message : String(e))
 
-  /** @param {string} rel */
-  const del = (rel) => { if (!existsSync(join(root, rel))) return; if (!dry) rmSync(join(root, rel), { recursive: true, force: true }); removed.push(rel) }
-  /** @param {string} rel @param {string} text */
-  const put = (rel, text) => { if (!dry) writeFileAtomic(join(root, rel), text); edited.push(rel) }
+  /**
+   * Deletes rel (a symlink itself, never what it points to), unless a directory on its path links out of the repo.
+   * @param {string} rel
+   */
+  const del = (rel) => {
+    let dir
+    try { dir = resolveInside(root, dirname(join(root, rel))) } catch (e) { kept.push({ path: rel, reason: why(e) }); return }
+    const file = join(dir, basename(rel))
+    try { lstatSync(file) } catch { return } // missing (a dangling symlink still counts as present)
+    if (!dry) rmSync(file, { recursive: true, force: true })
+    removed.push(rel)
+  }
+  /** Writes rel; a symlink in the repo is written at its target and kept, one leaving the repo is left alone. @param {string} rel @param {string} text */
+  const put = (rel, text) => {
+    try { if (dry) resolveInside(root, join(root, rel)); else safeWrite(root, rel, text) } catch (e) { kept.push({ path: rel, reason: why(e) }); return }
+    edited.push(rel)
+  }
 
   const settingsFile = join(root, SETTINGS)
   if (existsSync(settingsFile)) {
-    const next = withoutHooks(readFileSync(settingsFile, 'utf8'))
+    let next = null
+    try { next = withoutHooks(readFileSync(settingsFile, 'utf8')) } catch (e) { kept.push({ path: SETTINGS, reason: `${why(e)}; remove the agentlore hooks by hand` }) }
     if (next !== null) put(SETTINGS, next)
   }
   const wf = join(root, WORKFLOW)
-  if (existsSync(wf) && readFileSync(wf, 'utf8').includes('agentlore')) del(WORKFLOW)
+  if (existsSync(wf)) {
+    // Only the file init would write (any pinned version); an edited workflow is the user's now.
+    if (isGeneratedWorkflow(readFileSync(wf, 'utf8'))) del(WORKFLOW)
+    else kept.push({ path: WORKFLOW, reason: 'it differs from the one init writes; delete it yourself if you no longer need it' })
+  }
   for (const rel of BLOCK_FILES) {
     const file = join(root, rel)
     if (!existsSync(file)) continue
@@ -83,7 +84,8 @@ export async function run(args, ctx) {
     else put(rel, next)
   }
   for (const [dir, re] of [['.cursor/rules', /^agentlore(-.*)?\.mdc$/], ['.windsurf/rules', /^agentlore\.md$/]]) {
-    const abs = join(root, /** @type {string} */ (dir))
+    let abs
+    try { abs = resolveInside(root, join(root, /** @type {string} */ (dir))) } catch (e) { kept.push({ path: /** @type {string} */ (dir), reason: why(e) }); continue }
     if (!existsSync(abs)) continue
     for (const f of readdirSync(abs)) if (/** @type {RegExp} */ (re).test(f)) del(`${dir}/${f}`)
   }
@@ -96,8 +98,9 @@ export async function run(args, ctx) {
     if (!dry) { try { rmSync(stateDir(root), { recursive: true, force: true }) } catch {} }
   }
 
-  ctx.emit({ dryRun: dry, removed, edited, gitHook, purged: Boolean(flags.purge) })
-  if (!removed.length && !edited.length && gitHook !== 'removed') { ctx.out('agentlore: nothing to uninstall'); return 0 }
+  ctx.emit({ dryRun: dry, removed, edited, kept, gitHook, purged: Boolean(flags.purge) })
+  for (const k of kept) ctx.out(`agentlore ${dry ? 'would leave' : 'left'} ${k.path}: ${k.reason}`)
+  if (!removed.length && !edited.length && gitHook !== 'removed') { if (!kept.length) ctx.out('agentlore: nothing to uninstall'); return 0 }
   const verb = dry ? 'would' : 'did'
   if (edited.length) ctx.out(`agentlore ${verb} edit ${edited.join(', ')}`)
   if (removed.length) ctx.out(`agentlore ${verb} remove ${removed.join(', ')}`)

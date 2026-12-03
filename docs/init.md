@@ -45,8 +45,8 @@ that is not valid JSON.
    ```json
    {
      "hooks": {
-       "SessionStart": [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-start", "timeout": 15 }] }],
-       "SessionEnd": [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-end", "timeout": 15 }] }]
+       "SessionStart": [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-start 2>/dev/null || true", "timeout": 15 }] }],
+       "SessionEnd": [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-end 2>/dev/null || true", "timeout": 15 }] }]
      }
    }
    ```
@@ -56,10 +56,16 @@ that is not valid JSON.
    per-hook `timeout` raises that budget, up to 60 seconds, so the 15 leaves time for `npx` to resolve the package.
    The `session-end` hook only starts a detached background process and returns.
 
-   Every other key and every other hook in the file is kept, and so is its indentation. init recognizes its own
-   entries by a command containing `agentlore hook` (with or without a `@<version>` pin), so a second run adds nothing.
-   If an existing entry pins an older `agentlore@x.y.z`, init moves the pin forward to its own version. It never moves
-   a pin back and never changes an entry you customized in any other way. If `.claude/settings.json` is not valid
+   `2>/dev/null || true` keeps the hook silent and successful when `npx` cannot run (offline); stdout, where
+   SessionStart answers, is untouched.
+
+   init edits only its own entries, as text: every other byte of the file stays as you wrote it (indentation, CRLF
+   line endings, number spellings, empty lists, key order). If it cannot add its entries that way, it stops and asks
+   you to add them by hand. init recognizes its own entries by a command containing `agentlore hook` (with or without
+   a `@<version>` pin), so a second run adds nothing. An entry init installed earlier (any older version or shape) is
+   updated to the current command; one that pins a newer agentlore is left alone, and so is an entry you customized
+   in any other way, apart from moving an older `agentlore@x.y.z` pin forward. Nothing is written through a symlink
+   that leaves the repository. If `.claude/settings.json` is not valid
    JSON, init stops before writing anything and tells you to fix the file or use `--no-hooks`. If the file is
    git-ignored, init warns that teammates won't get the hooks.
 4. **CI.** Installs `.github/workflows/agentlore.yml`. On pull requests that touch `.agentlore/**` or a target file, it

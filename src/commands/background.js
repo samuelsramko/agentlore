@@ -1,14 +1,17 @@
 // agentlore background (internal): what the session-end and post-commit hooks start, detached.
-// Takes the lock, runs capture --auto, then promote --auto, appends one line to log.jsonl and releases the lock.
-// Every error ends up in the log; nothing is printed and the exit code is always 0.
+// Takes the lock, removes worktrees left by runs that died, runs capture --auto, then promote --auto, appends one line
+// to log.jsonl and releases the lock. Every error ends up in the log; nothing is printed and the exit code is always 0.
+// SIGTERM, SIGHUP, SIGINT and the watchdog remove the temporary worktree and release the lock before exiting.
 import { setPriority } from 'node:os'
 import { parseArgs } from '../cli.js'
 import { loadConfig } from '../config.js'
+import { removeActiveWorktrees, sweepWorktrees } from '../git.js'
 import { acquireLock, listCandidates, logRun, releaseLock } from '../inbox.js'
 import { scrub } from '../scrub.js'
 
 /** Whole-run limit; the lock goes stale after 10 minutes anyway. */
 const WATCHDOG_MS = 9 * 60_000
+const SIGNALS = /** @type {const} */ (['SIGTERM', 'SIGHUP', 'SIGINT'])
 
 /** Short, scrubbed error text for the log (never candidate text). @param {unknown} e */
 const short = (e) => scrub((e instanceof Error ? e.message : String(e)).split('\n')[0]).text.slice(0, 200)
@@ -38,12 +41,23 @@ export async function run(args, ctx) {
   const entry = { event, captured: 0, promoted: 0, error: null }
   /** @type {string[]} */
   const errors = []
-  const watchdog = setTimeout(() => {
-    try { logRun(root, { ...entry, error: 'timeout after 9 minutes' }) } catch {}
+  let done = false
+  /** Stops the run now: removes the temporary worktree, logs, releases the lock, exits 0. @param {string} why */
+  const stop = (why) => {
+    if (done) return
+    done = true
+    try { removeActiveWorktrees() } catch {}
+    try { logRun(root, { ...entry, error: why }) } catch {}
     try { releaseLock(root) } catch {}
     process.exit(0)
-  }, WATCHDOG_MS)
+  }
+  const watchdog = setTimeout(() => stop('timeout after 9 minutes'), WATCHDOG_MS)
   watchdog.unref()
+  /** @param {NodeJS.Signals} sig */
+  const onSignal = (sig) => stop(`stopped by ${sig}`)
+  for (const s of SIGNALS) process.on(s, onSignal)
+  // A run killed with SIGKILL (or a crash, or a reboot) leaves its worktree behind: remove such leftovers first.
+  try { sweepWorktrees(root) } catch {}
 
   const noop = () => {}
   /** @param {Record<string, any>} extra */
@@ -66,10 +80,14 @@ export async function run(args, ctx) {
       if (r.error) errors.push(`promote: ${short(r.error)}`)
     } catch (e) { errors.push(`promote: ${short(e)}`) }
   } finally {
-    entry.error = errors.length ? errors.join('; ').slice(0, 400) : null
-    try { logRun(root, entry) } catch {}
-    try { releaseLock(root) } catch {}
     clearTimeout(watchdog)
+    if (!done) {
+      done = true
+      entry.error = errors.length ? errors.join('; ').slice(0, 400) : null
+      try { logRun(root, entry) } catch {}
+      try { releaseLock(root) } catch {}
+    }
+    for (const s of SIGNALS) process.removeListener(s, onSignal)
   }
   return 0
 }

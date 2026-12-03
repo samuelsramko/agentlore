@@ -286,8 +286,14 @@ test('claude-local: CLAUDE.local.md always; user-level CLAUDE.md only with inclu
   const off = await claudeLocal.collect(root, cfg(root), { sourceHashes: {} })
   assert.deepEqual(off.candidates.map((c) => c.title), ['Run the API on port 4000 locally, never 3000'])
   assert.equal(off.candidates[0].origin.file, 'CLAUDE.local.md')
-  const on = await claudeLocal.collect(root, cfg(root, { includeUserLevel: true }), { sourceHashes: {} })
-  assert.deepEqual(on.candidates.map((c) => c.origin.source), ['local', 'user'])
+  // the shared config alone is not enough: this developer must opt in locally too
+  const shared = await claudeLocal.collect(root, cfg(root, { includeUserLevel: true }), { sourceHashes: {} })
+  assert.deepEqual(shared.candidates.map((c) => c.origin.source), ['local'])
+  process.env.AGENTLORE_INCLUDE_USER_LEVEL = '1'
+  try {
+    const on = await claudeLocal.collect(root, cfg(root, { includeUserLevel: true }), { sourceHashes: {} })
+    assert.deepEqual(on.candidates.map((c) => c.origin.source), ['local', 'user'])
+  } finally { delete process.env.AGENTLORE_INCLUDE_USER_LEVEL }
 })
 
 test('codex: reads only Task Group blocks whose cwd is this repo, from memories/MEMORY.md', async () => {
@@ -430,6 +436,7 @@ test('transcript: sends only scrubbed text turns to a stubbed claude and parses 
   const stub = stubClaude({ type: 'result', subtype: 'success', is_error: false, result: 'Here you go:\n```json\n' + JSON.stringify(items) + '\n```' })
   const savedPath = process.env.PATH
   process.env.PATH = `${stub.dir}:${savedPath}`
+  process.env.AGENTLORE_TRANSCRIPTS = '1' // this developer's local opt-in (the shared config alone is not enough)
   try {
     const file = transcriptFile()
     const r = await capture(root, cfg(root, { transcripts: true }), { transcript: file, auto: true })
@@ -453,7 +460,7 @@ test('transcript: sends only scrubbed text turns to a stubbed claude and parses 
     const again = await capture(root, cfg(root, { transcripts: true }), { transcript: file })
     assert.equal(again.sources.transcript.unchanged, 1)
     assert.equal(stub.calls().length, 1)
-  } finally { process.env.PATH = savedPath }
+  } finally { process.env.PATH = savedPath; delete process.env.AGENTLORE_TRANSCRIPTS }
 })
 
 test('transcript: output parsing never throws', () => {
