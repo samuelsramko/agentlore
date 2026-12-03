@@ -1,6 +1,10 @@
 // Lint check "schema": required fields, valid status values and ISO dates, ids that match the file name,
-// unique ids, rule body length. See SPEC.md "Rule", "Decision" and "Lint".
+// unique ids, rule body length, scopes that are plain globs, no block markers. See SPEC.md "Rule", "Decision" and
+// "Lint".
 import { basename } from 'node:path'
+import { MARKER, MAX_GLOB, decisionPath, isSafeGlob } from '../compile.js'
+import { asList } from '../model.js'
+import { stripHidden } from '../unicode.js'
 
 /**
  * @typedef {{ id: string, severity: 'error'|'warning', file: string, message: string }} Finding
@@ -34,6 +38,8 @@ export function checkSchema(rules, decisions) {
   const out = []
   /** @param {Doc} doc @param {string} message */
   const add = (doc, message) => out.push({ id: 'schema', severity: 'error', file: doc.rel, message })
+  /** @param {Doc} doc @param {string} message */
+  const warn = (doc, message) => out.push({ id: 'schema', severity: 'warning', file: doc.rel, message })
 
   for (const r of rules) {
     if (!r.hasFrontMatter) { add(r, 'no front matter: start the file with a --- block holding id and title'); continue }
@@ -49,6 +55,8 @@ export function checkSchema(rules, decisions) {
     checkDates(r, RULE_DATES, add)
     if (d.seen !== undefined && d.seen !== null && !(Number.isInteger(d.seen) && d.seen >= 1)) add(r, '"seen" must be a whole number of at least 1')
     if (r.body.length > MAX_BODY) add(r, `body is ${r.body.length} characters; the limit is ${MAX_BODY.toLocaleString('en-US')} (1 to 5 sentences)`)
+    checkScope(r, add)
+    checkMarkers(r, add)
   }
 
   for (const dec of decisions) {
@@ -63,8 +71,14 @@ export function checkSchema(rules, decisions) {
       if (!/^\d{4}$/.test(id)) add(dec, `id "${clip(id)}" must be four digits in quotes, like "0003"`)
       const name = basename(dec.rel, '.md')
       if (name !== id && !name.startsWith(`${id}-`)) add(dec, `id "${clip(id)}" does not match the file name; name the file ${clip(id)}-<slug>.md`)
+      else if (/^\d{4}$/.test(id) && d.status === 'accepted' && !missing(d.title) && dec.rel.replace(/\\/g, '/') !== decisionPath(dec)) {
+        // The compiled block prints a path built from the number and title, never the file name itself.
+        warn(dec, `file name should be ${basename(decisionPath(dec))}: the compiled block points agents there`)
+      }
     }
     checkDates(dec, DECISION_DATES, add)
+    checkScope(dec, add)
+    checkMarkers(dec, add)
   }
 
   for (const [kind, docs] of /** @type {const} */ ([['rule', rules], ['decision', decisions]])) {
@@ -95,5 +109,24 @@ function checkDates(doc, keys, add) {
   }
 }
 
-/** Short, single-line echo of a front matter value. @param {unknown} v */
-const clip = (v) => { const s = String(v).replace(/\s+/g, ' '); return s.length > 40 ? s.slice(0, 39) + '…' : s }
+/** Every scope entry must be a plain glob; compile drops the others. @param {Doc} doc @param {(doc: Doc, message: string) => void} add */
+function checkScope(doc, add) {
+  const v = doc.data.scope
+  if (v === undefined || v === null) return
+  if (typeof v === 'object' && !Array.isArray(v)) { add(doc, '"scope" must be a list of globs'); return }
+  for (const g of asList(v)) {
+    if (isSafeGlob(g)) continue
+    add(doc, g.length > MAX_GLOB
+      ? `scope entry of ${g.length} characters is too long (at most ${MAX_GLOB})`
+      : `scope entry "${clip(g)}" is not a plain glob: use letters, digits and _ . / * ? { } [ ] , ! @ + - only, no spaces`)
+  }
+}
+
+/** The block markers have no place in a rule or decision: they would cut the generated block short. @param {Doc} doc @param {(doc: Doc, message: string) => void} add */
+function checkMarkers(doc, add) {
+  const values = [doc.text, doc.body, ...Object.values(doc.data).flatMap((v) => asList(v))]
+  if (values.some((v) => MARKER.test(String(v ?? '')))) add(doc, 'contains an agentlore block marker ("<!-- agentlore:begin/end -->"); remove it')
+}
+
+/** Short, single-line echo of a front matter value, hidden characters removed. @param {unknown} v */
+const clip = (v) => { const s = stripHidden(String(v)).replace(/\s+/g, ' '); return s.length > 40 ? s.slice(0, 39) + '…' : s }

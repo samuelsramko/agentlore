@@ -7,6 +7,9 @@
 // one of them ("Use pnpm, not npm" has the statement "not npm" with the single term npm, so "Use npm for
 // installs" contradicts it, while "Never run npm publish by hand" and "Use npm ci in CI" do not).
 // Statements without a cue are ignored, so descriptive sentences never conflict.
+//
+// Local files that drift reads are untrusted and may be large, so every scan here is linear: sentences and tokens
+// are cut by hand, not with regexes that backtrack over long runs of dots or spaces.
 import { asList, isActiveRule, isGlobal } from '../model.js'
 import { today } from '../util.js'
 
@@ -62,11 +65,21 @@ function stem(w) {
   return w
 }
 
+const EDGE = new Set(['.', '_', '/', '+', '-'])
+/** A token without leading or trailing . _ / + - (a linear trim). @param {string} raw */
+function trimEdges(raw) {
+  let a = 0
+  let b = raw.length
+  while (a < b && EDGE.has(raw[a])) a++
+  while (b > a && EDGE.has(raw[b - 1])) b--
+  return raw.slice(a, b)
+}
+
 /** Key terms of a clause. @param {string} s @returns {Set<string>} */
 export function keyTerms(s) {
   const out = new Set()
   for (const raw of s.split(/[^A-Za-z0-9@/._+-]+/)) {
-    const tok = raw.replace(/^[._/+-]+|[._/+-]+$/g, '')
+    const tok = trimEdges(raw)
     if (!tok) continue
     const low = tok.toLowerCase()
     if (STOP.has(low) || /^\d+$/.test(low)) continue
@@ -104,19 +117,42 @@ function alternatives(clause, terms) {
   return known.map((keep) => new Set([...terms].filter((t) => t === keep || !alts.has(t))))
 }
 
+const STOPS = new Set(['.', '!', '?', ';'])
 /**
- * Statements with a polarity and key terms. Lines are 1-based within the text.
- * @param {string} input
+ * Sentences of a line: cut after a run of . ! ? ; that is followed by whitespace or the end. Same result as
+ * `line.split(/[.!?;]+(?=\s|$)/)`, without its quadratic backtracking on long runs of dots.
+ * @param {string} line
+ */
+export function sentences(line) {
+  const out = []
+  let from = 0
+  for (let i = 0; i < line.length;) {
+    if (!STOPS.has(line[i])) { i++; continue }
+    let j = i
+    while (j < line.length && STOPS.has(line[j])) j++
+    if (j === line.length || /\s/.test(line[j])) { out.push(line.slice(from, i)); from = j }
+    i = j
+  }
+  out.push(line.slice(from))
+  return out
+}
+
+/**
+ * Statements with a polarity and key terms. Lines are 1-based within the text. With a `deadline` (a
+ * `performance.now()` value), stops at the first line after it and returns what it has.
+ * @param {string} input @param {number} [deadline]
  * @returns {Statement[]}
  */
-export function statements(input) {
+export function statements(input, deadline = Infinity) {
   const text = String(input ?? '').replace(/\r\n/g, '\n').replace(/[‘’]/g, "'")
   /** @type {Statement[]} */
   const out = []
   const lines = text.split('\n')
   for (let li = 0; li < lines.length; li++) {
-    const line = lines[li].replace(/`/g, ' ').replace(/\*\*|__/g, ' ').replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')
-    for (const sentence of line.split(/[.!?;]+(?=\s|$)/)) {
+    if (deadline !== Infinity && performance.now() > deadline) break
+    // Whitespace is collapsed (after markup becomes spaces), so the clause split below never meets a long run of it.
+    const line = lines[li].replace(/`/g, ' ').replace(/\*\*|__/g, ' ').replace(/\s+/g, ' ').replace(/^ ?(?:[-*+]|\d+[.)]) /, '')
+    for (const sentence of sentences(line)) {
       const clauses = sentence.split(/,\s*|\s+[—–]\s+|\s+-\s+|:\s+|[()]/).map((c) => c.trim()).filter(Boolean)
       /** @type {0|1|-1} */
       let prev = 0
@@ -184,8 +220,11 @@ export function scopesOverlap(a, b) {
   }))
 }
 
+/** At most this much of a rule is compared; the schema check already fails longer bodies. */
+const MAX_RULE_TEXT = 4096
+
 /** Text of a rule as an agent reads it: title, then body. @param {import('../model.js').Item} r */
-export const ruleText = (r) => `${r.data.title ?? ''}.\n${r.body}`
+export const ruleText = (r) => `${String(r.data.title ?? '').slice(0, 500)}.\n${r.body}`.slice(0, MAX_RULE_TEXT)
 
 /** @param {string} s */
 const quote = (s) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > 50 ? t.slice(0, 49) + '…' : t }
