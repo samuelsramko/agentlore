@@ -67,6 +67,21 @@ test('pruneReport: expired, duplicates, stale refs, superseded in use, low-signa
   assert.doesNotMatch(body, /Keep the beta flag on|Wrap the legacy client/) // ids and paths only, never rule text
 })
 
+test('pruneReport: a rule with a near-identical title is a duplicate even when its body is paraphrased', () => {
+  const root = repo()
+  const r = (id, front, body) => put(join(root, '.agentlore', 'rules', `${id}.md`), `---\nid: ${id}\n${front}\n---\n${body}\n`)
+  r('migrations-need-a-down-step', 'title: Migrations need a down step\nseen: 2\ncreated: 2026-11-01', 'Every migration must include a down step.')
+  r('migrations-need-a-down-step-2', 'title: Migrations need a down step\nseen: 1\ncreated: 2026-11-25',
+    'Every migration in db/migrations must have a down step that reverses it. CI runs down then up on a copy of the schema.')
+  const report = pruneReport(root, loadConfig(root), { on: '2026-12-02' })
+  const dup = report.duplicates.find((d) => d.id === 'migrations-need-a-down-step-2')
+  assert.equal(dup?.keep, 'migrations-need-a-down-step')
+  assert.equal(dup?.reason, 'title')
+  assert.match(issueBody(report, '2026-12-02'), /`migrations-need-a-down-step-2` duplicates `migrations-need-a-down-step` \(near-identical title, similarity 0\.\d\d\)/)
+  const out = cli(root, [])
+  assert.match(out.stdout, /^duplicate {3}migrations-need-a-down-step-2 duplicates migrations-need-a-down-step \(near-identical title, similarity 0\.\d\d\)$/m)
+})
+
 test('pruneReport: a superseded decision referenced by an active rule', () => {
   const root = repo()
   put(join(root, '.agentlore', 'decisions', '0001-ledger-v1.md'), '---\nid: "0001"\ntitle: Ledger v1\nstatus: superseded\n---\n## Decision\nUse ledger v1.\n')

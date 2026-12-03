@@ -29,12 +29,64 @@ export function similarity(a, b) {
   return inter / (wa.size + wb.size - inter)
 }
 
-/** kebab-case slug, max 60 chars. @param {string} s */
+/** Learnings at least this similar (Jaccard of word sets on title + body) are the same learning. */
+export const SIMILAR = 0.8
+
+// Words that do not change what a title says; dropped before two titles are compared.
+const TITLE_STOP = new Set('a an the to of in on for and or with by at from into is are be this that these those it its your our you we'.split(' '))
+// A negation flips a title's meaning however close its words are to another title.
+const NEGATION = /\b(?:never|not|no|nor|avoid|without|cannot|dont|doesnt|didnt|isnt|arent|shouldnt|mustnt|\w+n[’']t)\b/i
+
+/** Plural to singular, lightly: tests -> test, policies -> policy (status -> statu on both sides alike). @param {string} w */
+const stem = (w) => (w.length > 4 && w.endsWith('ies') ? `${w.slice(0, -3)}y` : w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w)
+
+/**
+ * What two titles are compared on: the normalized words in order without stop words, plurals folded, and whether
+ * the title is negated. @param {string} title @returns {{ words: string[], negated: boolean }}
+ */
+export function titleKey(title) {
+  const t = String(title ?? '')
+  return { words: normalize(t).split(' ').filter((w) => w && !TITLE_STOP.has(w)).map(stem), negated: NEGATION.test(t) }
+}
+
+/**
+ * Near-identical titles: the same negation, and the shorter title's words appear in the longer one in the same order,
+ * with no other word (titles of two words) or one more word at most ("Migrations need a down step" and "Every
+ * migration needs a down step"). A swapped word ("Use pnpm for builds" / "Use npm for builds") or order ("Prefer tabs
+ * over spaces" / "Prefer spaces over tabs") is a different title. A one-word title matches nothing.
+ * @param {{ words: string[], negated: boolean }} a @param {{ words: string[], negated: boolean }} b
+ */
+export function closeTitleKeys(a, b) {
+  const [x, y] = a.words.length <= b.words.length ? [a.words, b.words] : [b.words, a.words]
+  if (x.length < 2 || a.negated !== b.negated || y.length - x.length > (x.length >= 3 ? 1 : 0)) return false
+  let i = 0
+  for (const w of y) if (i < x.length && w === x[i]) i++
+  return i === x.length
+}
+
+/** @param {string} a @param {string} b */
+export const sameTitle = (a, b) => closeTitleKeys(titleKey(a), titleKey(b))
+
+/**
+ * Two learnings are the same rule when they have the same fingerprint, a word-set similarity of at least SIMILAR on
+ * title + body, or near-identical titles (`sameTitle`), whatever their bodies say.
+ * @param {{ title?: unknown, body?: unknown }} a @param {{ title?: unknown, body?: unknown }} b
+ */
+export function sameLearning(a, b) {
+  const [ta, ba, tb, bb] = [a.title, a.body, b.title, b.body].map((s) => String(s ?? ''))
+  return fingerprint(ta, ba) === fingerprint(tb, bb) || similarity(`${ta} ${ba}`, `${tb} ${bb}`) >= SIMILAR || sameTitle(ta, tb)
+}
+
+/** kebab-case slug of at most `max` chars, cut at a word boundary (a single longer word is cut). @param {string} s */
 export function slugify(s, max = 60) {
-  const slug = String(s ?? '')
+  let slug = String(s ?? '')
     .normalize('NFKD').replace(/[̀-ͯ]/g, '')
     .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
-  return (slug.slice(0, max).replace(/-+$/, '')) || 'item'
+  if (slug.length > max) {
+    const end = slug.lastIndexOf('-', max) // a '-' at index max means the first max chars end on a whole word
+    slug = slug.slice(0, end > 0 ? end : max)
+  }
+  return slug.replace(/-+$/, '') || 'item'
 }
 
 export const today = () => new Date().toISOString().slice(0, 10)

@@ -4,7 +4,7 @@
 // MAX_RUN_BYTES parsed per capture run), so a background run after a session stays bounded whatever the files hold.
 import { closeSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { BEGIN, END } from '../compile.js'
+import { findBlock } from '../compile.js'
 import { claudeDir, tildify } from '../paths.js'
 import { normalize, run, sha1 } from '../util.js'
 
@@ -180,13 +180,20 @@ export function sentences(text) {
   return out.filter(Boolean)
 }
 
-/** Joins up to `max` sentences, stopping before `maxChars` (always keeps the first). @param {string[]} list */
+/**
+ * Capitalizes a sentence that starts with a plain lowercase word ("when writing" -> "When writing"). A start that is a
+ * path, file name, flag or code (`db/migrations`, `e.g.`, `npm_config`, `` `x` ``) is left alone.
+ * @param {string} s
+ */
+export const capitalize = (s) => (/^[a-z][a-z']*(?![\w./-])/.test(s) ? s[0].toUpperCase() + s.slice(1) : s)
+
+/** Joins up to `max` sentences, each capitalized, stopping before `maxChars` (always keeps the first). @param {string[]} list */
 export function takeSentences(list, max = 3, maxChars = 450) {
   const out = []
   let len = 0
   for (const s of list) {
     if (out.length >= max || (out.length && len + s.length + 1 > maxChars)) break
-    out.push(s)
+    out.push(capitalize(s))
     len += s.length + 1
   }
   return out.join(' ')
@@ -272,17 +279,11 @@ export function isImperative(s) {
  */
 export function extractItems(md) {
   let text = String(md ?? '').replace(/\r\n/g, '\n').replace(/^﻿/, '')
-  // Drop every agentlore block in one pass.
-  let kept = ''
-  let at = 0
-  for (;;) {
-    const s = text.indexOf(BEGIN, at)
-    const e = s === -1 ? -1 : text.indexOf(END, s)
-    if (e === -1) break
-    kept += text.slice(at, s)
-    at = e + END.length
-  }
-  text = stripComments((kept + text.slice(at)).replace(/^---\n[\s\S]*?\n---\n/, ''), '')
+  // Drop the agentlore block exactly as compile finds it: marker lines outside code fences, from the first begin to
+  // the last end. A marker quoted inside a line or a fence is not a boundary.
+  const block = findBlock(text)
+  if (block) text = text.slice(0, block.start) + text.slice(block.end)
+  text = stripComments(text.replace(/^---\n[\s\S]*?\n---\n/, ''), '')
   /** @type {string[]} */
   const items = []
   /** @type {string[]} */
@@ -353,6 +354,16 @@ export function looksPersonal(text) {
   }
   return false
 }
+
+// I, me, my, mine, myself as words, not inside a path, file name or flag (`/me`, `my-app`, `me.js`, `I/O`).
+const FIRST_PERSON = /(?<![\w/.-])(?:I(?:[’'](?:m|ve|d|ll))?|[Mm][Ee]|[Mm][Yy]|[Mm]ine|[Mm]yself)(?![\w/-]|\.\w)/
+
+/**
+ * True when text is written in the first person ("Run lint before asking me to review", "I like tabs"): a personal
+ * preference in a local instruction file, not a team rule. Code spans are ignored (`` `me` `` is an identifier).
+ * @param {string} text
+ */
+export const firstPerson = (text) => FIRST_PERSON.test(String(text ?? '').replace(/`[^`\n]*`/g, ' '))
 
 /** Word set used for similarity; mirrors util.similarity (words of 3+ chars after normalize). @param {string} s */
 export const wordSet = (s) => new Set(normalize(s).split(' ').filter((w) => w.length > 2))

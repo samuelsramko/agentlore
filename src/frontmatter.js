@@ -15,6 +15,9 @@ export function parse(text) {
   return { data: parseBlock(head), body: rest, hasFrontMatter: true }
 }
 
+/** A lone CR or U+2028/2029 left in a line after splitting on \n. */
+const LINE_BREAK = /[\r\u2028\u2029]/
+
 /** @param {string} head */
 function parseBlock(head) {
   /** @type {Record<string, any>} */
@@ -23,10 +26,16 @@ function parseBlock(head) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     if (!line.trim() || line.trimStart().startsWith('#')) continue
-    const m = line.match(/^([A-Za-z0-9_.-]+):\s*(.*)$/)
+    // The key is matched by a regex, the value is taken with slice. A single `^key:\s*(.*)$` backtracks
+    // quadratically on a line with a long run of spaces before a lone \r or U+2028 (`.` stops there, `$` fails,
+    // and `\s*` gives back one space at a time). Same result: leading whitespace is skipped, and a value that
+    // still holds a line break is not a value (the key is ignored).
+    const m = line.match(/^([A-Za-z0-9_.-]+):/)
     if (!m) continue
+    const rest = line.slice(m[0].length).trimStart()
+    if (LINE_BREAK.test(rest)) continue
     const key = m[1]
-    const raw = stripComment(m[2])
+    const raw = stripComment(rest)
     if (raw === '') {
       const items = []
       while (i + 1 < lines.length && /^\s+-\s?/.test(lines[i + 1])) {

@@ -1,14 +1,22 @@
-// Lint check "duplicate": two rules that say nearly the same thing (Jaccard similarity of word sets >= 0.8).
-// The rule that prune would keep is decided by keepOrder; the other is reported (and deleted by prune --write).
-import { similarity } from '../util.js'
+// Lint check "duplicate": two rules that say nearly the same thing (Jaccard similarity of word sets >= 0.8), or that
+// have near-identical titles and the same scope, however their bodies are worded (the match capture and promote use,
+// see util.sameLearning). The rule that prune would keep is decided by keepOrder; the other is reported (and deleted
+// by prune --write).
+import { asList } from '../model.js'
+import { SIMILAR, closeTitleKeys, similarity, titleKey } from '../util.js'
 import { isExpired } from './expired.js'
 
-export const THRESHOLD = 0.8
+export const THRESHOLD = SIMILAR
 
 /** @param {import('./schema.js').Doc} r */
 const text = (r) => `${r.data.title ?? ''} ${r.body}`
 /** @param {import('./schema.js').Doc} r */
 const seen = (r) => (Number.isInteger(r.data.seen) ? r.data.seen : 1)
+/** The scope as one comparable string ('**' for a global rule). @param {import('./schema.js').Doc} r */
+const scopeKey = (r) => {
+  const s = [...new Set(asList(r.data.scope))].sort()
+  return !s.length || (s.length === 1 && s[0] === '**') ? '**' : s.join(',')
+}
 
 /**
  * Which of two duplicates to keep: approved before proposed, then the higher `seen`, then the older `created`,
@@ -27,24 +35,28 @@ export function keepOrder(a, b) {
 }
 
 /**
- * Greedy pass in keep order: a rule is a duplicate when it is similar to a rule already kept, so every
- * dropped rule has a near-identical survivor. Expired rules are left to the expired check.
+ * Greedy pass in keep order: a rule is a duplicate when it is similar to a rule already kept, or has a near-identical
+ * title and the same scope (`reason: 'title'`; a rule scoped to one folder is not a duplicate of the same rule for
+ * another), so every dropped rule has a near-identical survivor. Expired rules are left to the expired check.
  * @param {import('./schema.js').Doc[]} rules @param {string} [on] @param {number} [threshold]
- * @returns {Array<{ drop: import('./schema.js').Doc, keep: import('./schema.js').Doc, score: number }>}
+ * @returns {Array<{ drop: import('./schema.js').Doc, keep: import('./schema.js').Doc, score: number, reason: 'text'|'title' }>}
  */
 export function duplicates(rules, on, threshold = THRESHOLD) {
   const live = rules.filter((r) => !isExpired(r, on)).sort(keepOrder)
-  /** @type {import('./schema.js').Doc[]} */
+    .map((r) => ({ r, title: titleKey(String(r.data.title ?? '')), scope: scopeKey(r) }))
+  /** @type {typeof live} */
   const kept = []
   const out = []
-  for (const r of live) {
+  for (const x of live) {
+    /** @type {{ keep: import('./schema.js').Doc, score: number, reason: 'text'|'title' } | null} */
     let best = null
     for (const k of kept) {
-      const score = similarity(text(k), text(r))
-      if (score >= threshold && (!best || score > best.score)) best = { keep: k, score }
+      const score = similarity(text(k.r), text(x.r))
+      const reason = score >= threshold ? 'text' : k.scope === x.scope && closeTitleKeys(k.title, x.title) ? 'title' : ''
+      if (reason && (!best || score > best.score)) best = { keep: k.r, score, reason }
     }
-    if (best) out.push({ drop: r, keep: best.keep, score: best.score })
-    else kept.push(r)
+    if (best) out.push({ drop: x.r, ...best })
+    else kept.push(x)
   }
   return out
 }
@@ -54,10 +66,10 @@ export function duplicates(rules, on, threshold = THRESHOLD) {
  * @returns {import('./schema.js').Finding[]}
  */
 export function checkDuplicates(rules, on) {
-  return duplicates(rules, on).map(({ drop, keep, score }) => ({
+  return duplicates(rules, on).map(({ drop, keep, score, reason }) => ({
     id: 'duplicate',
     severity: 'warning',
     file: drop.rel,
-    message: `near-duplicate of ${keep.rel} (similarity ${score.toFixed(2)}); merge them or delete this one`,
+    message: `near-duplicate of ${keep.rel} (${reason === 'title' ? 'near-identical title, ' : ''}similarity ${score.toFixed(2)}); merge them or delete this one`,
   }))
 }

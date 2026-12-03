@@ -1,5 +1,5 @@
 // Source "codex": Codex CLI memories under $CODEX_HOME/memories/ (or memories_v2/), plus $CODEX_HOME/AGENTS.md
-// when capture.includeUserLevel is true.
+// when capture.includeUserLevel is true and this developer opted in locally (privacyOptIn).
 //
 // Codex memories are global (one store for every project). Its consolidated MEMORY.md is a list of blocks:
 //   # Task Group: <name>
@@ -14,6 +14,7 @@
 // they are inputs to or digests of MEMORY.md, or contain the user profile.
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { privacyOptIn } from '../config.js'
 import { codexDir, home } from '../paths.js'
 import { MAX_SOURCE_BYTES, displayPath, isDir, oneLine, readSource, repoRoots, skippedNote, splitLearning, takeBudget } from './common.js'
 import { itemsToCandidates } from './claude-local.js'
@@ -140,7 +141,8 @@ export async function collect(root, config, state, opts = {}) {
       if (l.title) candidates.push({ ...l, scope, origin: { tool: 'codex', source: 'memory', file: displayPath(file) } })
     }
   }
-  if (config?.capture?.includeUserLevel) {
+  // Team config AND this developer's local opt-in ($AGENTLORE_HOME/config.json or AGENTLORE_INCLUDE_USER_LEVEL=1).
+  if (privacyOptIn(config, 'includeUserLevel')) {
     const file = join(base, 'AGENTS.md')
     const src = readSource(file, state, opts)
     if (src?.tooLarge) skipped++

@@ -4,7 +4,7 @@ import { existsSync, readdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { parse } from '../frontmatter.js'
 import { run } from '../util.js'
-import { extractItems, isDir, readSource, sentences, skippedNote, splitLearning, takeBudget, takeSentences, titleInfo } from './common.js'
+import { extractItems, isDir, readSource, skippedNote, splitLearning, takeBudget } from './common.js'
 
 export const id = 'cursor-local'
 
@@ -67,17 +67,13 @@ export function mdcScope(data) {
  * @param {string} text @param {string} rel @returns {import('./common.js').RawCandidate[]}
  */
 export function mdcToCandidates(text, rel) {
-  // Lone \r and U+2028/2029 become line breaks first: the front matter parser's `\s*(.*)$` backtracks
-  // quadratically on a line that holds one after a run of spaces.
+  // Lone \r and U+2028/2029 become line breaks first, so no front matter value or body line spans two lines.
   const { data, body } = parse(String(text ?? '').replace(/\r\n?|[\u2028\u2029]/g, '\n'))
   const scope = mdcScope(data)
   const origin = { tool: 'cursor', source: 'local-rule', file: rel }
-  const items = extractItems(body)
-  const desc = typeof data.description === 'string' ? data.description.trim() : ''
-  if (items.length === 1 && desc) {
-    return [{ title: titleInfo(desc).title, body: takeSentences(sentences(items[0])), scope, origin }].filter((c) => c.title)
-  }
-  return items.map((t) => ({ ...splitLearning(t), scope, origin })).filter((c) => c.title)
+  // The title is the rule's first sentence. `description` only tells Cursor when to attach the rule ("payments",
+  // "API rules"); it is a label, not an instruction an agent can follow.
+  return extractItems(body).map((t) => ({ ...splitLearning(t), scope, origin })).filter((c) => c.title)
 }
 
 /**

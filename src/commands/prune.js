@@ -17,7 +17,7 @@ export const ISSUE_TITLE = 'agentlore: weekly context review'
 
 /**
  * @typedef {{ id: string, file: string, expires: string }} ExpiredItem
- * @typedef {{ id: string, file: string, keep: string, keepFile: string, score: number }} DuplicateItem
+ * @typedef {{ id: string, file: string, keep: string, keepFile: string, score: number, reason: 'text'|'title' }} DuplicateItem
  * @typedef {{ id: string, file: string, ref: string, reason: string }} StaleItem
  * @typedef {{ id: string, file: string, by: string, problem: string, referencedBy: string[] }} SupersededItem
  * @typedef {{ id: string, file: string, since: string, days: number }} LowSignalItem
@@ -40,7 +40,7 @@ export function pruneReport(root, config, opts = {}) {
   const { rules, decisions } = loadDocs(root)
 
   const expired = rules.filter((r) => isExpired(r, on)).map((r) => ({ id: r.id, file: r.rel, expires: String(r.data.expires) }))
-  const dups = duplicates(rules, on).map((d) => ({ id: d.drop.id, file: d.drop.rel, keep: d.keep.id, keepFile: d.keep.rel, score: Number(d.score.toFixed(2)) }))
+  const dups = duplicates(rules, on).map((d) => ({ id: d.drop.id, file: d.drop.rel, keep: d.keep.id, keepFile: d.keep.rel, score: Number(d.score.toFixed(2)), reason: d.reason }))
   const stale = staleRefs(root, liveDocs(rules, decisions, on)).map(({ doc, ref, reason }) => ({ id: doc.id, file: doc.rel, ref, reason }))
 
   // Superseded decisions: status "superseded", or listed in an accepted decision's `supersedes`.
@@ -87,13 +87,16 @@ export function pruneReport(root, config, opts = {}) {
   return { expired, duplicates: dups, stale, superseded, lowSignal, total, deletable: expired.length + dups.length, rules: rules.length, decisions: decisions.length }
 }
 
+/** Why two rules are duplicates, for the report: "similarity 0.92" or "near-identical title, similarity 0.41". @param {DuplicateItem} d */
+const dupWhy = (d) => `${d.reason === 'title' ? 'near-identical title, ' : ''}similarity ${d.score.toFixed(2)}`
+
 /** Plain-text lines for the terminal. @param {PruneReport} r @param {{ skipDeletable?: boolean }} [opts] */
 export function reportLines(r, opts = {}) {
   const out = []
   const row = (/** @type {string} */ k, /** @type {string} */ v) => out.push(`${k.padEnd(10)}  ${v}`)
   if (!opts.skipDeletable) {
     for (const e of r.expired) row('expired', `${e.id} (expired ${e.expires})`)
-    for (const d of r.duplicates) row('duplicate', `${d.id} duplicates ${d.keep} (similarity ${d.score.toFixed(2)})`)
+    for (const d of r.duplicates) row('duplicate', `${d.id} duplicates ${d.keep} (${dupWhy(d)})`)
   }
   for (const s of r.stale) row('stale-ref', `${s.id}: refs "${s.ref}" ${s.reason}`)
   for (const s of r.superseded) row('superseded', `${s.id}: ${s.problem}`)
@@ -111,7 +114,7 @@ export function issueBody(r, on = today()) {
   /** @param {string} title @param {string[]} items */
   const section = (title, items) => { if (items.length) lines.push(`**${title}**`, ...items.map((i) => `- ${i}`), '') }
   section('Expired rules (no longer compiled; delete them or renew `expires`)', r.expired.map((e) => `\`${e.id}\` expired ${e.expires} (${e.file})`))
-  section('Duplicates (prune keeps the rule seen by more developers)', r.duplicates.map((d) => `\`${d.id}\` duplicates \`${d.keep}\` (similarity ${d.score.toFixed(2)})`))
+  section('Duplicates (prune keeps the rule seen by more developers)', r.duplicates.map((d) => `\`${d.id}\` duplicates \`${d.keep}\` (${dupWhy(d)})`))
   section('Stale refs (the rule depends on a file or symbol that is gone)', r.stale.map((s) => `\`${s.id}\`: refs \`${s.ref}\` ${s.reason}`))
   section('Superseded decisions still in use', r.superseded.map((s) => `\`${s.id}\`: ${s.problem}`))
   section('Low-signal rules (seen once, no refs, not updated in a long time)', r.lowSignal.map((l) => `\`${l.id}\`: unchanged since ${l.since} (${l.days} days)`))

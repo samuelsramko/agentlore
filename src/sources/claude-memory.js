@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { claudeDir, claudeProjectKey } from '../paths.js'
 import { normalize } from '../util.js'
 import {
-  cleanInline, displayPath, isDir, isImperative, looksPersonal, readSource, repoRoots, sentences, skippedNote,
+  capitalize, cleanInline, displayPath, isDir, isImperative, looksPersonal, readSource, repoRoots, sentences, skippedNote,
   splitLearning, takeBudget, takeSentences, titleInfo,
 } from './common.js'
 
@@ -77,13 +77,16 @@ export function memoryBody(body) {
   const parts = { main: [], why: [], how: [] }
   /** @type {'main'|'why'|'how'} */
   let section = 'main'
-  let afterBlank = false
+  let afterBlank = true
   let fence = false
   for (const line of String(body ?? '').split('\n')) {
     if (/^\s*(```|~~~)/.test(line)) { fence = !fence; continue }
     if (fence) continue
     if (!line.trim()) { afterBlank = true; continue }
     const isBullet = /^\s*(?:[-*+]|\d+[.)])\s+/.test(line)
+    // A paragraph, a bullet and the text after "How to apply:" each start a sentence, so they are capitalized:
+    // joined, "...reverses it. when writing a migration" would read (and split into sentences) as one sentence.
+    const starts = afterBlank || isBullet
     if (afterBlank && !isBullet) section = 'main'
     afterBlank = false
     if (/^\s*#{1,6}\s/.test(line)) continue
@@ -91,13 +94,13 @@ export function memoryBody(body) {
     if (sec) {
       section = /^how/i.test(sec[1]) ? 'how' : 'why'
       const rest = line.slice(sec[0].length).replace(/^\s*(?:\*\*|__|\*|_)?/, '').trim()
-      if (rest) parts[section].push(rest)
+      if (rest) parts[section].push(capitalize(rest))
       continue
     }
     if (/^\s*(?:related|see also|see)\s*:/i.test(line) || /^\s*(?:[-*+]\s+)?\[\[[^\][]+\]\]\s*$/.test(line)) continue
     let t = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, '').replace(/^\s*>\s?/, '').trim()
     if (isBullet && !'.!?:;'.includes(t.slice(-1) || 'x')) t += '.'
-    parts[section].push(t)
+    parts[section].push(starts ? capitalize(t) : t)
   }
   const clean = (/** @type {string[]} */ a) => sentences(cleanInline(a.join(' ')))
     .filter((s) => !/^(?:related|see also)\b/i.test(s))
@@ -167,8 +170,7 @@ export function parseIndex(text, dir) {
 function indexLearning(text) {
   const parts = cleanInline(text).split(/\s+[—–]\s+|\s+-\s+/)
   if (parts.length > 1 && parts[0].split(' ').length >= 2) {
-    const body = takeSentences(sentences(parts.slice(1).join(' — ')), 2)
-    return { title: titleInfo(parts[0]).title, body: body && body[0].toUpperCase() + body.slice(1) }
+    return { title: titleInfo(parts[0]).title, body: takeSentences(sentences(parts.slice(1).join(' — ')), 2) }
   }
   return splitLearning(text)
 }

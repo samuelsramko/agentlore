@@ -9,7 +9,8 @@ export const DEFAULTS = Object.freeze({
   targets: ['claude', 'agents'],
   budget: { maxLines: 200 },
   capture: {
-    sources: ['claude-memory', 'claude-local', 'codex', 'cursor-local'],
+    // claude-local (CLAUDE.local.md, personal preferences) is opt-in: add it to capture.sources to read it.
+    sources: ['claude-memory', 'codex', 'cursor-local'],
     transcripts: false,
     includeUserLevel: false,
     backfillDays: 30,
