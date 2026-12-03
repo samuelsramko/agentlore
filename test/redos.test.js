@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { LINEAR_MS } from './limits.js'
 
 const sandbox = realpathSync(mkdtempSync(join(tmpdir(), 'agentlore-redos-')))
 process.env.HOME = join(sandbox, 'home')
@@ -24,7 +25,7 @@ const claudeLocal = await import('../src/sources/claude-local.js')
 const transcript = await import('../src/sources/transcript.js')
 
 const N = 100_000
-const LIMIT_MS = 200
+const LIMIT_MS = LINEAR_MS
 const LS = String.fromCharCode(0x2028)
 /** @param {string} unit @param {string} [tail] */
 const rep = (unit, tail = '') => unit.repeat(Math.ceil(N / unit.length)).slice(0, N) + tail

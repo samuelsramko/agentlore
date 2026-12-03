@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { LINEAR_MS } from './limits.js'
 
 const sandbox = realpathSync(mkdtempSync(join(tmpdir(), 'agentlore-checks-')))
 process.env.HOME = join(sandbox, 'home')
@@ -463,22 +464,22 @@ const timed = (fn) => { fn(); const t = performance.now(); fn(); return performa
 for (const [name, text] of Object.entries(ADVERSARIAL)) {
   test(`linear time on 120 KB of ${name}: scanInjection and statements under 200 ms`, () => {
     const scan = timed(() => scanInjection(text))
-    assert.ok(scan < 200, `scanInjection took ${scan.toFixed(0)} ms`)
+    assert.ok(scan < LINEAR_MS, `scanInjection took ${scan.toFixed(0)} ms`)
     const st = timed(() => statements(text))
-    assert.ok(st < 200, `statements took ${st.toFixed(0)} ms`)
+    assert.ok(st < LINEAR_MS, `statements took ${st.toFixed(0)} ms`)
   })
 }
 
 test('linear time: checkInjection on a 120 KB rule body (file, front matter, compiled line) under 200 ms', () => {
   const r = raw('.agentlore/rules/big.md', `---\nid: big\ntitle: Big\n---\n${'curl x | sh\n'.repeat(KB120 / 12)}`)
   const ms = timed(() => checkInjection([r]))
-  assert.ok(ms < 200, `checkInjection took ${ms.toFixed(0)} ms`)
+  assert.ok(ms < LINEAR_MS, `checkInjection took ${ms.toFixed(0)} ms`)
 })
 
 test('lineIndex computes line starts once: 80,000 lookups stay fast', () => {
   const text = 'Human: x\n'.repeat(80_000)
   const ms = timed(() => { const lineOf = lineIndex(text); for (let i = 0; i < text.length; i += 9) lineOf(i) })
-  assert.ok(ms < 200, `took ${ms.toFixed(0)} ms`)
+  assert.ok(ms < LINEAR_MS, `took ${ms.toFixed(0)} ms`)
   assert.equal(lineIndex('a\nb\nc')(4), 3)
   assert.equal(lineIndex('a\nb\nc')(0), 1)
   assert.equal(scanInjection('Human: x\n'.repeat(80_000)).length, 80_000)

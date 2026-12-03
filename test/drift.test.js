@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { LINEAR_MS } from './limits.js'
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agentlore.js')
 const sandbox = realpathSync(mkdtempSync(join(tmpdir(), 'agentlore-drift-')))
@@ -127,7 +128,7 @@ test('conflictsForSession: 120 KB adversarial local files stay well inside the t
   const t = performance.now()
   const lines = conflictsForSession(root)
   const ms = performance.now() - t
-  assert.ok(ms < 200, `took ${ms.toFixed(0)} ms`)
+  assert.ok(ms < LINEAR_MS, `took ${ms.toFixed(0)} ms`)
   assert.ok(lines.length <= 3)
   // An exhausted budget returns what it has instead of running on.
   assert.deepEqual(conflictsForSession(root, undefined, { budgetMs: -1 }), [])
@@ -150,7 +151,7 @@ test('proseOnly: links to memory files are blanked in linear time', () => {
   const text = `${'](a.m'.repeat(30_000)}d)`
   const t = performance.now()
   assert.equal(proseOnly(text), '')
-  assert.ok(performance.now() - t < 200)
+  assert.ok(performance.now() - t < LINEAR_MS)
 })
 
 test('proseOnly: a description line with 100K spaces before a lone CR or line separator stays linear', () => {
@@ -162,7 +163,7 @@ test('proseOnly: a description line with 100K spaces before a lone CR or line se
     const t = performance.now()
     const out = proseOnly(text, { keepDescription: true }).split('\n')
     const ms = performance.now() - t
-    assert.ok(ms < 200, `took ${ms.toFixed(0)} ms`)
+    assert.ok(ms < LINEAR_MS, `took ${ms.toFixed(0)} ms`)
     // Same result as /^description:\s*(.*)$/: a value that still holds a line break is not a description.
     const re = `description:${' '.repeat(50)}${tail}`.match(/^description:\s*(.*)$/)
     assert.equal(out[1], re ? re[1] : '')
