@@ -54,7 +54,7 @@ test('outside an initialized repo, status says so and stops', () => {
   const before = existsSync(stateRoot) ? readdirSync(stateRoot).length : 0
   const r = cli(['status'], { cwd: root })
   assert.equal(r.status, 0)
-  assert.equal(r.stdout, 'agentlore: not set up in this repo; run `npx agentlore init`\n')
+  assert.equal(r.stdout, 'agentlore: not set up in this repo; run `npx @samthebuilder/agentlore init`\n')
   assert.equal(r.stderr, '')
   assert.deepEqual(JSON.parse(cli(['status', '--json'], { cwd: root }).stdout), { initialized: false })
   assert.equal(existsSync(stateRoot) ? readdirSync(stateRoot).length : 0, before) // no state dir for a repo without agentlore

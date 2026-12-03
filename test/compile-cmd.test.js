@@ -102,7 +102,7 @@ test('compile says how many proposed decisions are not active', () => {
   writeFiles(root, { '.agentlore/decisions/0002-decision-0002.md': decision('0002', 'accepted') })
   r = cli(root, 'compile', '--check')
   assert.equal(r.code, 1)
-  assert.deepEqual(r.lines.slice(-2), ['run agentlore compile (or npx agentlore compile) and commit the result', '1 proposed decision is not active; set status: accepted to compile it'])
+  assert.deepEqual(r.lines.slice(-2), ['run agentlore compile (or npx @samthebuilder/agentlore compile) and commit the result', '1 proposed decision is not active; set status: accepted to compile it'])
   assert.equal(JSON.parse(cli(root, 'compile', '--json').stdout).proposed, 1)
 })
 

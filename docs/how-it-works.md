@@ -107,7 +107,7 @@ In the background, promote runs with `--auto`: only when `promote.auto` is true,
 
 ## Hooks and the background run
 
-`init` merges two Claude Code hooks into `.claude/settings.json`. They run `npx -y agentlore@<version>` pinned to the version that installed them, or, when `agentlore` is a dependency in `package.json`, `node_modules/.bin/agentlore` with that npx command as the fallback.
+`init` merges two Claude Code hooks into `.claude/settings.json`. They run `npx -y @samthebuilder/agentlore@<version>` pinned to the version that installed them, or, when `@samthebuilder/agentlore` is a dependency in `package.json`, `node_modules/.bin/agentlore` with that npx command as the fallback.
 
 - **SessionStart** runs synchronously and answers in about a second at most. It never writes to the working tree. If the compiled files are behind `.agentlore/` (for example after you pull a merge whose regenerated files have not merged yet), it hands the agent the freshly rendered team block as `additionalContext` instead of rewriting files. If one of your local rules contradicts a team rule, it adds up to three `agentlore:` lines saying so. After a background run opened or updated your pull request, it shows you a one-time note with the link.
 - **SessionEnd** spawns `agentlore background` as a detached process and returns immediately; the end-to-end test requires under 500 ms. The background process takes a lock, runs capture, then promote with `--auto`, and appends one line to `log.jsonl`. `agentlore pause` turns this off for you.

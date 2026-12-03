@@ -467,8 +467,8 @@ test('status reports the inbox, the open PR and the hooks', () => {
   const { root, env } = makeRepo(base)
   mkdirSync(join(root, '.claude'), { recursive: true })
   writeFileSync(join(root, '.claude', 'settings.json'), JSON.stringify({ hooks: {
-    SessionStart: [{ hooks: [{ type: 'command', command: 'npx -y agentlore@0.1.0 hook session-start', timeout: 15 }] }],
-    SessionEnd: [{ hooks: [{ type: 'command', command: 'npx -y agentlore@0.1.0 hook session-end', timeout: 15 }] }],
+    SessionStart: [{ hooks: [{ type: 'command', command: 'npx -y @samthebuilder/agentlore@0.1.0 hook session-start', timeout: 15 }] }],
+    SessionEnd: [{ hooks: [{ type: 'command', command: 'npx -y @samthebuilder/agentlore@0.1.0 hook session-end', timeout: 15 }] }],
   } }))
   addCandidate(root, candidate('Run the linter before committing', 'Run pnpm lint before every commit.'))
   addCandidate(root, candidate('Keep migrations reversible', 'Every migration needs a down step.'))

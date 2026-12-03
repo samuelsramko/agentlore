@@ -115,7 +115,7 @@ test('session-start never reads a 20 MB rule file: it answers fast and notes the
   assert.ok(ms < 500, `session-start took ${Math.round(ms)} ms`)
   const ctx = contextOf(out)
   assert.match(ctx, /Keep pull requests small/, 'the other rules still reach the agent')
-  assert.match(ctx, /agentlore: 1 rule or decision file in \.agentlore\/ was skipped \(over 64 KB, a symlink, or not a regular file\), so the team context may be incomplete; `npx agentlore lint` names it\.$/)
+  assert.match(ctx, /agentlore: 1 rule or decision file in \.agentlore\/ was skipped \(over 64 KB, a symlink, or not a regular file\), so the team context may be incomplete; `npx @samthebuilder\/agentlore lint` names it\.$/)
   assert.doesNotMatch(ctx, /HUGE_RULE_TITLE|huge/)
 
   // Through the CLI too, with the targets up to date: the note alone.
@@ -193,6 +193,7 @@ test('session-start installs the git post-commit hook when enabled, chains the o
   assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', ''])
   const installed = readFileSync(join(hooks, 'post-commit'), 'utf8')
   assert.match(installed, /# agentlore:post-commit/)
+  assert.match(installed, /\n {2}else npx -y @samthebuilder\/agentlore@\S+ hook post-commit; fi /)
   assert.equal(readFileSync(join(hooks, 'post-commit.agentlore-prev'), 'utf8'), original)
   assert.equal(await syncPostCommitHook(root, true), 'unchanged') // idempotent
   assert.equal(readFileSync(join(hooks, 'post-commit'), 'utf8'), installed)
@@ -246,7 +247,7 @@ test('the first SessionStart after a background run opened a PR shows a one-time
   const json = JSON.parse(first.stdout)
   assert.deepEqual(Object.keys(json), ['systemMessage']) // targets are up to date: nothing for the agent
   assert.equal(json.systemMessage, 'agentlore opened draft PR #7 with 2 learnings from your coding agent: https://github.com/acme/app/pull/7 ' +
-    '(preview the next one: npx agentlore promote --dry-run; stop: npx agentlore pause)')
+    '(preview the next one: npx @samthebuilder/agentlore promote --dry-run; stop: npx @samthebuilder/agentlore pause)')
   assert.ok(existsSync(join(stateDir(root), NOTICE_FILE)))
 
   // once only

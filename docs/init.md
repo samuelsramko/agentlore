@@ -8,7 +8,7 @@ picks up the merged rules.
 ## Usage
 
 ```
-npx agentlore init [--targets claude,agents,...] [--import [--remove-originals]] [--no-hooks] [--no-ci] [--ci] [--json]
+npx @samthebuilder/agentlore init [--targets claude,agents,...] [--import [--remove-originals]] [--no-hooks] [--no-ci] [--ci] [--json]
 ```
 
 | Flag | Effect |
@@ -30,7 +30,7 @@ Output is at most seven lines, for example:
 agentlore: set up for claude, agents
 wrote .agentlore/, .claude/settings.json, .github/workflows/agentlore.yml, CLAUDE.md, AGENTS.md
 when a Claude Code session ends, agentlore opens or updates a draft pull request with what your agent learned (at most once a day)
-preview it: npx agentlore promote --dry-run; opt out for yourself: npx agentlore pause
+preview it: npx @samthebuilder/agentlore promote --dry-run; opt out for yourself: npx @samthebuilder/agentlore pause
 CI: turn on "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General) or add an AGENTLORE_TOKEN secret, so the workflow can update the instruction files after merges
 next: commit these files on a branch and open a pull request into main; once it merges, the rest is automatic
 ```
@@ -38,7 +38,8 @@ next: commit these files on a branch and open a pull request into main; once it 
 The two pull request lines appear on a fresh setup with the hooks and auto-promote on. The `CI:` line appears when init
 creates the workflow (see [ci.md](ci.md#the-github-setting)). With `--import`, a line says how many rules it imported.
 Without the workflow (`--no-ci`, or an origin on another host) the last line ends with "there is no CI workflow, so after
-merges that change .agentlore/ run npx agentlore compile and commit" instead of "the rest is automatic".
+merges that change .agentlore/ run npx @samthebuilder/agentlore compile and commit" instead of "the rest is
+automatic".
 
 Warnings go to stderr:
 
@@ -70,17 +71,18 @@ that is not valid JSON, or a file init would write through a symlink that leaves
    ```json
    {
      "hooks": {
-       "SessionStart": [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-start 2>/dev/null || true", "timeout": 15 }] }],
-       "SessionEnd": [{ "hooks": [{ "type": "command", "command": "npx -y agentlore@<version> hook session-end 2>/dev/null || true", "timeout": 15 }] }]
+       "SessionStart": [{ "hooks": [{ "type": "command", "command": "npx -y @samthebuilder/agentlore@<version> hook session-start 2>/dev/null || true", "timeout": 15 }] }],
+       "SessionEnd": [{ "hooks": [{ "type": "command", "command": "npx -y @samthebuilder/agentlore@<version> hook session-end 2>/dev/null || true", "timeout": 15 }] }]
      }
    }
    ```
 
-   When `package.json` lists `agentlore` as a dependency or devDependency (`npm i -D agentlore`), the command runs the
-   installed binary first and falls back to the pinned `npx`:
+   When `package.json` lists `@samthebuilder/agentlore` as a dependency or devDependency
+   (`npm i -D @samthebuilder/agentlore`), the command runs the installed binary first and falls back to the pinned
+   `npx`:
 
    ```sh
-   if [ -x "$CLAUDE_PROJECT_DIR/node_modules/.bin/agentlore" ]; then "$CLAUDE_PROJECT_DIR/node_modules/.bin/agentlore" hook session-start; else npx -y agentlore@<version> hook session-start; fi 2>/dev/null || true
+   if [ -x "$CLAUDE_PROJECT_DIR/node_modules/.bin/agentlore" ]; then "$CLAUDE_PROJECT_DIR/node_modules/.bin/agentlore" hook session-start; else npx -y @samthebuilder/agentlore@<version> hook session-start; fi 2>/dev/null || true
    ```
 
    That takes about 50 ms instead of a few hundred for `npx`. Run init again after you add or remove the
@@ -97,14 +99,14 @@ that is not valid JSON, or a file init would write through a symlink that leaves
    you to add them by hand. It recognizes its own entries by a command containing `agentlore hook` (with or without
    a version pin), so a second run adds nothing. An entry init installed earlier (any older version or shape) is
    updated to the current command; one that pins a newer agentlore is left alone, and so is an entry you customized,
-   apart from moving an older `agentlore@x.y.z` pin forward. If `.claude/settings.json` is not valid JSON, init stops
-   before writing anything and tells you to fix the file or use `--no-hooks`.
+   apart from moving an older `@samthebuilder/agentlore@x.y.z` pin forward. If `.claude/settings.json` is not valid
+   JSON, init stops before writing anything and tells you to fix the file or use `--no-hooks`.
 4. **The workflow.** Installs `.github/workflows/agentlore.yml` (shown in full in [ci.md](ci.md)): a `check` job on
    pull requests, a `compile` job after merges to the default branch that opens one pull request with the regenerated
    instruction files, and a weekly `review` job. When `origin` is on GitLab, Bitbucket, Codeberg, Gitea, Forgejo,
    SourceHut or Azure DevOps, init skips it, unless you pass `--ci`. If the file already exists, init only moves its
-   `agentlore@x.y.z` pins forward; your other edits stay. The `compile` job needs a GitHub setting or a secret; init
-   prints the `CI:` line about it when it creates the file.
+   `@samthebuilder/agentlore@x.y.z` pins forward; your other edits stay. The `compile` job needs a GitHub setting or
+   a secret; init prints the `CI:` line about it when it creates the file.
 5. **`--import`.** Reads `CLAUDE.md` and `AGENTS.md` and turns each top-level bullet line (`-`, `*` or `+` at the start
    of a line, plus its wrapped continuation lines) into `.agentlore/rules/<id>.md`. The rule's title is the first
    sentence and its body is the rest. A single sentence written as "Do X - why" becomes the title "Do X" and the body

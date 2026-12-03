@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process'
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { PACKAGE, version } from '../cli.js'
 import { hasConfig, loadConfig } from '../config.js'
 import { loadState } from '../inbox.js'
 import { findRoot, stateDir } from '../paths.js'
@@ -79,8 +80,8 @@ export function spawnBackground(event, root, transcript) {
 /** Single-quotes a string for /bin/sh. @param {string} s */
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 
-/** @param {string} version */
-export function postCommitScript(version) {
+/** @param {string} ver */
+export function postCommitScript(ver) {
   return [
     '#!/bin/sh',
     `${MARKER} (installed because hooks.gitPostCommit is true in .agentlore/config.json; set it to false to remove)`,
@@ -90,7 +91,7 @@ export function postCommitScript(version) {
     'if [ -x "$prev" ]; then "$prev" "$@"; status=$?; fi',
     'if [ -z "$AGENTLORE_BACKGROUND$AGENTLORE_NESTED" ]; then',
     `  if [ -f ${shq(BIN)} ]; then ${shq(process.execPath)} ${shq(BIN)} hook post-commit`,
-    `  else npx -y agentlore@${version} hook post-commit; fi </dev/null >/dev/null 2>&1 &`,
+    `  else npx -y ${PACKAGE}@${ver} hook post-commit; fi </dev/null >/dev/null 2>&1 &`,
     'fi',
     'exit $status',
     '',
@@ -120,7 +121,6 @@ export async function syncPostCommitHook(root, enabled) {
     else rmSync(file, { force: true })
     return 'removed'
   }
-  const { version } = await import('../cli.js')
   const want = postCommitScript(version())
   if (current === want) return 'unchanged'
   if (current !== null && !ours) {
@@ -170,7 +170,7 @@ export const STALE_HEADER = 'agentlore: the team context below is newer than you
 export function skippedNote(n) {
   if (!n) return ''
   const files = n === 1 ? '1 rule or decision file in .agentlore/ was' : `${n} rule or decision files in .agentlore/ were`
-  return `agentlore: ${files} skipped (over 64 KB, a symlink, or not a regular file), so the team context may be incomplete; \`npx agentlore lint\` names ${n === 1 ? 'it' : 'them'}.`
+  return `agentlore: ${files} skipped (over 64 KB, a symlink, or not a regular file), so the team context may be incomplete; \`npx ${PACKAGE} lint\` names ${n === 1 ? 'it' : 'them'}.`
 }
 export const CONFLICT_HEADER = 'agentlore: your local instructions conflict with team rules. Follow the team rule, or propose a change to .agentlore/ instead of working around it.'
 
@@ -282,7 +282,7 @@ export function prNotice(root, config, now = Date.now()) {
     const compare = oneLine(state.compareUrl)
     text = `agentlore pushed ${learnings} from your coding agent to ${branch} but could not open a PR${compare ? `; open it here: ${compare}` : ''}`
   }
-  if (!marker) text += ' (preview the next one: npx agentlore promote --dry-run; stop: npx agentlore pause)'
+  if (!marker) text += ` (preview the next one: npx ${PACKAGE} promote --dry-run; stop: npx ${PACKAGE} pause)`
   const ts = runs.map((e) => String(e.ts)).sort().at(-1) || new Date(now).toISOString()
   return { text: text.slice(0, 1000), ts }
 }

@@ -1,7 +1,7 @@
 // agentlore promote: turns inbox candidates into a branch and a draft PR without touching the user's checkout. See SPEC.md "Promote".
 // The branch/worktree/PR machinery lives in src/git.js (withTempWorktree), shared with `prune --pr`.
 import { join, relative } from 'node:path'
-import { parseArgs } from '../cli.js'
+import { PACKAGE, parseArgs } from '../cli.js'
 import { cleanScope, renderedLine } from '../compile.js'
 import { DEFAULTS } from '../config.js'
 import { stringify } from '../frontmatter.js'
@@ -250,13 +250,13 @@ export function prBody(items, author, cfg, waiting = 0) {
     MERGE_NOTE,
     '',
     '- To change a learning, edit its file in this PR (Files changed tab, then "Edit file" in the file\'s menu); to drop one, delete its file. Nothing needs to be run: CI only lints `.agentlore/`.',
-    '- This PR changes only `.agentlore/`. After it merges, the agentlore workflow regenerates CLAUDE.md, AGENTS.md and the other instruction files in one separate PR (without the workflow: run `npx agentlore compile` and commit). Until then, Claude Code sessions on an up-to-date checkout already get the merged rules from the agentlore SessionStart hook.',
+    `- This PR changes only \`.agentlore/\`. After it merges, the agentlore workflow regenerates CLAUDE.md, AGENTS.md and the other instruction files in one separate PR (without the workflow: run \`npx ${PACKAGE} compile\` and commit). Until then, Claude Code sessions on an up-to-date checkout already get the merged rules from the agentlore SessionStart hook.`,
     '- Decisions are added as `accepted`, so merging makes agents follow them. To keep one out of the instructions, set `status: proposed` in its file.',
     '- Every item was scrubbed for secrets, emails and home paths before it left the machine.',
     '',
     `<sub>While this PR is open, agentlore adds ${author}'s new learnings to it instead of opening another one ` +
       `(automatically after Claude Code sessions, at most once every ${hours} h). ` +
-      'To turn auto-promote off, set `"promote": { "auto": false }` in `.agentlore/config.json`; `npx agentlore promote` still works by hand.</sub>',
+      `To turn auto-promote off, set \`"promote": { "auto": false }\` in \`.agentlore/config.json\`; \`npx ${PACKAGE} promote\` still works by hand.</sub>`,
   ].join('\n')
 }
 

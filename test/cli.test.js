@@ -1,9 +1,9 @@
 // The command line itself: --help never runs a command, and unknown flags or arguments fail with the usage.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { COMMANDS, SPECS, parseArgs, usageError } from '../src/cli.js'
+import { COMMANDS, PACKAGE, SPECS, parseArgs, usageError, version } from '../src/cli.js'
 import { addCandidate, listCandidates, loadState } from '../src/inbox.js'
 import { stateDir } from '../src/paths.js'
 import { candidate, cli, ghCalls, git, isolate, makeRepo, remoteBranches } from './loop-helpers.js'
@@ -141,4 +141,13 @@ test('valid flags still reach the command', () => {
   mkdirSync(plain, { recursive: true })
   const hook = cli(['hook', 'session-start', '--bogus'], { cwd: plain, env })
   assert.deepEqual([hook.status, hook.stderr], [0, ''])
+})
+
+test('the npm package is the scoped @samthebuilder/agentlore, published public, and installs the agentlore command', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(pkg.name, '@samthebuilder/agentlore')
+  assert.equal(PACKAGE, pkg.name)
+  assert.equal(version(), pkg.version)
+  assert.deepEqual(pkg.publishConfig, { access: 'public' })
+  assert.deepEqual(pkg.bin, { agentlore: 'bin/agentlore.js' })
 })

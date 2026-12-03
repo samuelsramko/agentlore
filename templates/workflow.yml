@@ -1,7 +1,8 @@
 # Installed by agentlore init. Checks the team context on pull requests, keeps
 # the generated instruction files (CLAUDE.md, AGENTS.md...) up to date after
 # merges, and opens or updates one review issue a week. Running agentlore init
-# again only moves the agentlore@<version> pins forward; your other edits stay.
+# again only moves the @samthebuilder/agentlore@<version> pins forward; your
+# other edits stay.
 name: agentlore
 
 on:
@@ -50,8 +51,8 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: npx -y agentlore@{{version}} lint
-      - run: npx -y agentlore@{{version}} compile --check --base HEAD^1
+      - run: npx -y @samthebuilder/agentlore@{{version}} lint
+      - run: npx -y @samthebuilder/agentlore@{{version}} compile --check --base HEAD^1
 
   # After a merge to the default branch: regenerate the instruction files and
   # open or update ONE pull request (branch agentlore/compile) holding only
@@ -79,7 +80,7 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: npx -y agentlore@{{version}} compile --pr
+      - run: npx -y @samthebuilder/agentlore@{{version}} compile --pr
         env:
           GH_TOKEN: ${{ secrets.AGENTLORE_TOKEN || github.token }}
           GIT_AUTHOR_NAME: github-actions[bot]
@@ -102,6 +103,6 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: npx -y agentlore@{{version}} prune --issue
+      - run: npx -y @samthebuilder/agentlore@{{version}} prune --issue
         env:
           GH_TOKEN: ${{ github.token }}

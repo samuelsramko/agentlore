@@ -20,11 +20,13 @@ When a second developer's agent learns the same thing, the existing rule gets th
 
 You need Node.js 18 or later, git, a GitHub repository, and the GitHub CLI (`gh`, logged in) on each developer's machine for the automatic pull requests.
 
+The npm package is [`@samthebuilder/agentlore`](https://www.npmjs.com/package/@samthebuilder/agentlore); the command it installs is `agentlore`.
+
 From a clean working tree:
 
 ```sh
-npm i -D agentlore          # optional: faster hooks, see below
-npx agentlore init
+npm i -D @samthebuilder/agentlore   # optional: faster hooks, see below
+npx @samthebuilder/agentlore init
 git switch -c set-up-agentlore
 git add -A
 git commit -m "Set up agentlore"
@@ -47,12 +49,12 @@ Without either, the job pushes the branch `agentlore/compile`, fails, and says w
 
 ### Faster hooks
 
-The hooks run at every Claude Code session start and end. By default they run `npx -y agentlore@<version>`, which takes a few hundred milliseconds even when npm has the package cached. If `agentlore` is in your `package.json` when you run `init` (`npm i -D agentlore`), the hooks run `node_modules/.bin/agentlore` instead, in about 50 ms, and fall back to `npx` in a clone without `node_modules`. Run `npx agentlore init` again after you add or remove the dependency.
+The hooks run at every Claude Code session start and end. By default they run `npx -y @samthebuilder/agentlore@<version>`, which takes a few hundred milliseconds even when npm has the package cached. If `@samthebuilder/agentlore` is in your `package.json` when you run `init` (`npm i -D @samthebuilder/agentlore`), the hooks run `node_modules/.bin/agentlore` instead, in about 50 ms, and fall back to `npx` in a clone without `node_modules`. Run `npx @samthebuilder/agentlore init` again after you add or remove the dependency.
 
 ## What leaves your machine
 
 - **The inbox stays local.** Capture writes to `~/.agentlore/state/` (folder mode 700, files 600). Its log has counts and errors, never learning text.
-- **The pull request.** Promote pushes a branch with rule and decision files to your `origin` and opens the pull request with `gh`, under your git name. Each item is scrubbed again before it is written. `npx agentlore promote --dry-run --verbose` prints the exact text first.
+- **The pull request.** Promote pushes a branch with rule and decision files to your `origin` and opens the pull request with `gh`, under your git name. Each item is scrubbed again before it is written. `npx @samthebuilder/agentlore promote --dry-run --verbose` prints the exact text first.
 - **What capture reads.** By default: Claude Code auto memory for this repository (memories of type `feedback` and `project`, and untyped ones; never `user` or `reference`), Codex memories whose working folder is in this repository, and Cursor rules in `.cursor/rules/` that are not committed. It reads `CLAUDE.local.md` only when the team adds `claude-local` to `capture.sources`, and skips first-person lines there ("ask me before ..."). Session transcripts and user-level files such as `~/.claude/CLAUDE.md` need the team config and your own opt-in on your machine. See [capture](https://github.com/samuelsramko/agentlore/blob/main/docs/capture.md).
 - **What the scrubber catches.** Private keys, known token formats, JWTs, connection strings, URLs with credentials, `password=`-style assignments and long random-looking strings become `[redacted]`; emails become `[email]`; home paths become `~`. A learning with a secret or an email is dropped, not shared. The scrubber matches patterns. It also covers common command-line and prose forms (`curl -u user:pass`, `mysql -pPASS`, "the password is ..."), but it misses formats it does not know and secrets phrased some other way. Review the pull request like any other diff.
 - **Network.** `git fetch` and `git push` to your remote, `gh` calls to GitHub, and `npx`, which downloads the pinned agentlore version from npm when it is not cached. With transcript capture on (off by default), scrubbed turns of the session go to your local `claude` CLI, which sends them to the model as your session did. agentlore has no telemetry and no runtime dependencies.
@@ -62,9 +64,9 @@ In CI, `agentlore lint` checks every pull request that touches `.agentlore/`. It
 
 ## Pause, resume, uninstall
 
-- **For yourself:** `npx agentlore pause` stops the background capture and pull requests for you in this repository. Your agent still gets the team context. `npx agentlore resume` turns them back on. `AGENTLORE_AUTO=0` in your environment also pauses.
-- **For the team:** set `"promote": { "auto": false }` in `.agentlore/config.json`. Capture keeps filling each developer's inbox, and `npx agentlore promote` still works by hand.
-- **Uninstall:** `npx agentlore uninstall` removes the hooks from `.claude/settings.json`, the workflow (unless you edited it), the generated blocks and files, and the git post-commit hook. Your rules in `.agentlore/` stay; `--purge` removes them and your local inbox too. `--dry-run` lists the changes first. Commit the result.
+- **For yourself:** `npx @samthebuilder/agentlore pause` stops the background capture and pull requests for you in this repository. Your agent still gets the team context. `npx @samthebuilder/agentlore resume` turns them back on. `AGENTLORE_AUTO=0` in your environment also pauses.
+- **For the team:** set `"promote": { "auto": false }` in `.agentlore/config.json`. Capture keeps filling each developer's inbox, and `npx @samthebuilder/agentlore promote` still works by hand.
+- **Uninstall:** `npx @samthebuilder/agentlore uninstall` removes the hooks from `.claude/settings.json`, the workflow (unless you edited it), the generated blocks and files, and the git post-commit hook. Your rules in `.agentlore/` stay; `--purge` removes them and your local inbox too. `--dry-run` lists the changes first. Commit the result.
 
 ## Commands
 
@@ -103,7 +105,7 @@ Each command has a page in [docs/](https://github.com/samuelsramko/agentlore/blo
 No. It reads local files, keeps a private inbox, pushes a branch to your own remote and opens the pull request with `gh`. There is no agentlore server.
 
 **What was the message about a pull request at the start of my session?**
-After a background run opens or updates your pull request, the next Claude Code session shows a one-time note with its link. Run `npx agentlore promote --dry-run --verbose` to see what the next one would contain, or `npx agentlore pause` to stop.
+After a background run opens or updates your pull request, the next Claude Code session shows a one-time note with its link. Run `npx @samthebuilder/agentlore promote --dry-run --verbose` to see what the next one would contain, or `npx @samthebuilder/agentlore pause` to stop.
 
 **How do I change a rule?**
 Edit or delete its file in `.agentlore/` in a pull request, also in an agentlore pull request. Nothing needs to be run. Don't edit the block between the agentlore markers in CLAUDE.md; the workflow regenerates it, and the check fails on hand edits.

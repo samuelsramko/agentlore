@@ -9,7 +9,7 @@ SessionStart hook does not rewrite them; it gives Claude Code the fresh block in
 ## Usage
 
 ```
-npx agentlore compile [--check [--base <ref>]] [--pr] [--json] [--quiet]
+npx @samthebuilder/agentlore compile [--check [--base <ref>]] [--pr] [--json] [--quiet]
 ```
 
 | Flag | Effect |
@@ -25,7 +25,7 @@ Cursor file that no longer has rules), or `up to date`. With `--check`:
 
 ```
 out of date: CLAUDE.md
-run agentlore compile (or npx agentlore compile) and commit the result
+run agentlore compile (or npx @samthebuilder/agentlore compile) and commit the result
 ```
 
 With `--check --base HEAD^1` in a pull request that changes only `.agentlore/`:
@@ -52,7 +52,7 @@ Exit codes:
 |---|---|
 | 0 | written, up to date, or (with `--base`) behind but not edited |
 | 1 | `--check` found out-of-date files; with `--base`, a block edited by hand |
-| 2 | not a git repository; no `.agentlore/` (run `npx agentlore init`); `.agentlore/config.json` is not valid JSON or has no valid targets; unknown flag; `--base` is not a commit in this clone; `--pr` could not push or open the pull request |
+| 2 | not a git repository; no `.agentlore/` (run `npx @samthebuilder/agentlore init`); `.agentlore/config.json` is not valid JSON or has no valid targets; unknown flag; `--base` is not a commit in this clone; `--pr` could not push or open the pull request |
 
 ### JSON
 

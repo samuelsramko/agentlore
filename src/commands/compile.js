@@ -8,7 +8,7 @@
 //   the regenerated files; it is closed again when they are current. See git.regeneratePr.
 import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { SPECS, usage as usageOf } from '../cli.js'
+import { PACKAGE, SPECS, usage as usageOf } from '../cli.js'
 import { compile, extractBlock, findBlock, isBlockFile } from '../compile.js'
 import { hasConfig, TARGETS } from '../config.js'
 import * as git from '../git.js'
@@ -118,7 +118,7 @@ export async function run(args, ctx) {
 
   const root = ctx.root
   if (!existsSync(ctxDir(root))) {
-    ctx.err('agentlore: no .agentlore/ in this repo; run "npx agentlore init" first')
+    ctx.err(`agentlore: no .agentlore/ in this repo; run "npx ${PACKAGE} init" first`)
     ctx.emit({ error: 'not-initialized' })
     return 2
   }
@@ -158,7 +158,7 @@ export async function run(args, ctx) {
   if (check) {
     if (!result.outOfDate.length) ctx.out('up to date')
     for (const rel of result.outOfDate) ctx.out(`out of date: ${rel}`)
-    if (result.outOfDate.length) ctx.out('run agentlore compile (or npx agentlore compile) and commit the result')
+    if (result.outOfDate.length) ctx.out(`run agentlore compile (or npx ${PACKAGE} compile) and commit the result`)
     if (proposed) ctx.out(proposed)
     return result.outOfDate.length ? 1 : 0
   }

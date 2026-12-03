@@ -371,12 +371,12 @@ test('settings.json edits keep every other byte: CRLF, numbers, duplicate keys, 
   }
   // an entry an earlier init installed (old shape, older or same version) is upgraded; a newer agentlore's is left alone
   const old = JSON.stringify({ hooks: {
-    SessionStart: [{ hooks: [{ type: 'command', command: `npx -y agentlore@${V} hook session-start`, timeout: 15 }] }],
-    SessionEnd: [{ hooks: [{ type: 'command', command: 'npx -y agentlore@999.0.0 hook session-end', timeout: 15 }] }],
+    SessionStart: [{ hooks: [{ type: 'command', command: `npx -y @samthebuilder/agentlore@${V} hook session-start`, timeout: 15 }] }],
+    SessionEnd: [{ hooks: [{ type: 'command', command: 'npx -y @samthebuilder/agentlore@999.0.0 hook session-end', timeout: 15 }] }],
   } }, null, 2) + '\n'
   const up = JSON.parse(/** @type {string} */ (installHooks(old, V)))
   assert.equal(up.hooks.SessionStart[0].hooks[0].command, hookCommand(V, 'session-start'))
-  assert.equal(up.hooks.SessionEnd[0].hooks[0].command, 'npx -y agentlore@999.0.0 hook session-end')
+  assert.equal(up.hooks.SessionEnd[0].hooks[0].command, 'npx -y @samthebuilder/agentlore@999.0.0 hook session-end')
   assert.throws(() => installHooks('{"hooks": []}', V), /"hooks" is not an object/)
   assert.throws(() => installHooks('[1]', V), /is not a JSON object/)
 })
@@ -388,7 +388,7 @@ test('init then uninstall leaves a CRLF settings.json byte for byte as it was; a
   writeFileSync(join(root, '.claude', 'settings.json'), original)
   assert.equal(cli(['init'], { cwd: root }).status, 0)
   const wf = join(root, '.github', 'workflows', 'agentlore.yml')
-  writeFileSync(wf, readFileSync(wf, 'utf8').replace(/\n/g, '\r\n').replaceAll(`agentlore@${V}`, 'agentlore@0.0.9')) // another pin: still generated
+  writeFileSync(wf, readFileSync(wf, 'utf8').replace(/\n/g, '\r\n').replaceAll(`@samthebuilder/agentlore@${V}`, '@samthebuilder/agentlore@0.0.9')) // another pin: still generated
   let r = cli(['uninstall'], { cwd: root })
   assert.equal(r.status, 0, r.stderr)
   assert.equal(readFileSync(join(root, '.claude', 'settings.json'), 'utf8'), original)
@@ -422,7 +422,7 @@ test('the installed hook command is silent and exits 0 when npx fails, and passe
   assert.equal(cli(['init', '--no-ci'], { cwd: root }).status, 0)
   const settings = JSON.parse(readFileSync(join(root, '.claude', 'settings.json'), 'utf8'))
   const command = settings.hooks.SessionStart[0].hooks[0].command
-  assert.equal(command, `npx -y agentlore@${V} hook session-start 2>/dev/null || true`)
+  assert.equal(command, `npx -y @samthebuilder/agentlore@${V} hook session-start 2>/dev/null || true`)
 
   const bin = join(base, `npx-${Date.now()}`)
   mkdirSync(bin)
@@ -434,7 +434,7 @@ test('the installed hook command is silent and exits 0 when npx fails, and passe
   assert.deepEqual([offline.status, offline.stdout, offline.stderr], [0, '', ''])
 
   writeFileSync(join(root, '.agentlore', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\n')
-  const online = sh(`#!/bin/sh\nshift 2\nexec '${process.execPath}' '${BIN}' "$@"\n`) // drops "-y agentlore@<ver>"
+  const online = sh(`#!/bin/sh\nshift 2\nexec '${process.execPath}' '${BIN}' "$@"\n`) // drops "-y @samthebuilder/agentlore@<ver>"
   assert.equal(online.status, 0)
   assert.match(JSON.parse(online.stdout).hookSpecificOutput.additionalContext, /Keep pull requests small/)
 })

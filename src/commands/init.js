@@ -1,7 +1,7 @@
 // agentlore init: sets up .agentlore/, the Claude Code hooks and the CI workflow, then compiles. See SPEC.md "Init".
 import { existsSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { usage as usageOf, version } from '../cli.js'
+import { PACKAGE, usage as usageOf, version } from '../cli.js'
 import { BEGIN, END, compile } from '../compile.js'
 import { DEFAULTS, TARGETS, loadConfig } from '../config.js'
 import { loadRules, writeRule } from '../model.js'
@@ -38,7 +38,7 @@ Reviewers only edit files in .agentlore/; nothing needs to be run.
 After each merge, the agentlore workflow regenerates CLAUDE.md, AGENTS.md and
 the other instruction files (the block between the agentlore markers) and
 opens one pull request with them. Don't edit that block by hand. Without the
-workflow, run \`npx agentlore compile\` and commit the result.
+workflow, run \`npx ${PACKAGE} compile\` and commit the result.
 `
 
 /** @param {any} v @returns {v is Record<string, any>} */
@@ -67,13 +67,13 @@ function defaultBranch(root) {
 }
 
 /**
- * True when the repo's package.json lists agentlore as a dependency or devDependency: the hooks then run the installed
+ * True when the repo's package.json lists PACKAGE as a dependency or devDependency: the hooks then run the installed
  * node_modules/.bin/agentlore first (about 50 ms) instead of npx (0.2 to 0.8 s and a registry lookup).
  * @param {string} root
  */
 export function hasLocalAgentlore(root) {
   const pkg = readJson(join(root, 'package.json'), null)
-  return isObject(pkg) && ['devDependencies', 'dependencies'].some((k) => isObject(pkg[k]) && typeof pkg[k].agentlore === 'string')
+  return isObject(pkg) && ['devDependencies', 'dependencies'].some((k) => isObject(pkg[k]) && typeof pkg[k][PACKAGE] === 'string')
 }
 
 /**
@@ -435,7 +435,7 @@ export async function run(args, ctx) {
     const lines = (/** @type {number} */ n) => `${n} original bullet${n === 1 ? '' : 's'}`
     const removed = imported.removed ? ` and removed ${lines(imported.removed)} from ${imported.edited.join(', ')}` : ''
     const kept = imported.kept ? `; kept ${lines(imported.kept)} with nested lines, delete those yourself` : ''
-    const left = removeOriginals ? '' : '; the original lines are still there: npx agentlore init --import --remove-originals deletes exactly those'
+    const left = removeOriginals ? '' : `; the original lines are still there: npx ${PACKAGE} init --import --remove-originals deletes exactly those`
     if (imported.count) ctx.out(`imported ${imported.count} rule${imported.count === 1 ? '' : 's'} from ${imported.from.join(', ')}${removed}${skipped}${left}${kept}`)
     else if (imported.removed) ctx.out(`nothing new to import; removed ${lines(imported.removed)} from ${imported.edited.join(', ')} (already team rules)${skipped}${kept}`)
     else ctx.out(`nothing new to import from CLAUDE.md or AGENTS.md${skipped}${kept}`)
@@ -443,7 +443,7 @@ export async function run(args, ctx) {
   if (fresh && hooks && auto) {
     const pr = config.promote?.draft === false ? 'a pull request' : 'a draft pull request'
     ctx.out(`when a Claude Code session ends, agentlore opens or updates ${pr} with what your agent learned (${cadence(config.promote?.minIntervalHours)})`)
-    ctx.out('preview it: npx agentlore promote --dry-run; opt out for yourself: npx agentlore pause')
+    ctx.out(`preview it: npx ${PACKAGE} promote --dry-run; opt out for yourself: npx ${PACKAGE} pause`)
   }
   // The workflow's compile job opens a PR after each merge; GitHub refuses that with the default token unless the
   // repository allows it (see compile --pr).
@@ -452,7 +452,7 @@ export async function run(args, ctx) {
   // Without the workflow nothing regenerates the instruction files after a merge, so "automatic" would be untrue.
   const after = existsSync(join(root, WORKFLOW))
     ? 'once it merges, the rest is automatic'
-    : 'there is no CI workflow, so after merges that change .agentlore/ run npx agentlore compile and commit'
+    : `there is no CI workflow, so after merges that change .agentlore/ run npx ${PACKAGE} compile and commit`
   ctx.out(`next: commit these files on a branch and open a pull request into ${base}; ${after}`)
   return 0
 }

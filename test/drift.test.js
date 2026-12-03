@@ -229,7 +229,7 @@ test('drift CLI: right after a merge, files the workflow regenerates are reporte
   git(root, 'init', '-q', '-b', 'main')
   put(join(root, '.agentlore', 'config.json'), JSON.stringify({ version: 1, targets: ['claude', 'agents'] }))
   put(join(root, '.agentlore', 'rules', 'use-pnpm.md'), '---\nid: use-pnpm\ntitle: Use pnpm, not npm\nstatus: approved\n---\nUse pnpm for every install and script.\n')
-  put(join(root, '.github', 'workflows', 'agentlore.yml'), 'jobs:\n  compile:\n    steps:\n      - run: npx -y agentlore@0.1.0 compile --pr\n')
+  put(join(root, '.github', 'workflows', 'agentlore.yml'), 'jobs:\n  compile:\n    steps:\n      - run: npx -y @samthebuilder/agentlore@0.1.0 compile --pr\n')
   put(join(root, 'AGENTS.md'), '# Agents\n')
   compile(root, loadConfig(root))
   git(root, 'add', '-A')

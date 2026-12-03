@@ -4,6 +4,7 @@
 // timeout, and a failing gh just leaves the PR state unknown.
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { PACKAGE } from '../cli.js'
 import { hasConfig } from '../config.js'
 import { listCandidates, loadState } from '../inbox.js'
 import { configFile, stateDir, tildify } from '../paths.js'
@@ -128,7 +129,7 @@ export async function run(args, ctx) {
       ctx.emit({ initialized: false, error: 'invalid-config' })
       return 2
     }
-    ctx.out('agentlore: not set up in this repo; run `npx agentlore init`')
+    ctx.out(`agentlore: not set up in this repo; run \`npx ${PACKAGE} init\``)
     ctx.emit({ initialized: false })
     return 0
   }
