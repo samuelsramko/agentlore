@@ -116,7 +116,7 @@ test('session-start with 150 long rules prints valid JSON, capped at a line boun
   assert.ok(ctx.length <= MAX_CONTEXT_CHARS, `${ctx.length} characters`)
   assert.match(ctx.split('\n').at(-1), /^\(agentlore: \d+ more lines cut to keep this short; the full team context is in \.agentlore\/\)$/)
   const lines = ctx.split('\n')
-  assert.deepEqual(lines.slice(0, 5), ['agentlore: the team context below is newer than your local CLAUDE.md', '# Team context', lines[2], '', '## Rules'])
+  assert.deepEqual(lines.slice(0, 5), ['agentlore: the team context below is newer than your local CLAUDE.md; where they differ, follow this one', '# Team context', lines[2], '', '## Rules'])
   assert.ok(lines.slice(5, -1).every((l) => /^- Rule number \d+\. Keep every handler .*merge it\.$/.test(l)), 'only whole lines are kept')
 })
 

@@ -104,6 +104,27 @@ test('front matter parser: a value with 100K spaces before a lone CR or line sep
   }
 })
 
+test('init --import: bullets with 100K spaces before a lone CR or line separator, and long titles', async () => {
+  // init reads whole CLAUDE.md and AGENTS.md files, whatever their size.
+  const init = await import('../src/commands/init.js')
+  for (const br of ['\r', LS, String.fromCharCode(0x2029)]) {
+    for (const m of ['-', '*', '+']) {
+      const text = `${m}${' '.repeat(N)}a${br}b\n${m}\t${'\t'.repeat(N)}a${br}b`
+      fast(`bulletItems ${m} ${JSON.stringify(br)}`, () => assert.deepEqual(init.bulletItems(text), []))
+    }
+    const many = `- ${' '.repeat(20)}a${br}b\n`.repeat(N / 30)
+    fast(`bulletItems, many short lines ${JSON.stringify(br)}`, () => init.bulletItems(many))
+  }
+  const bullets = `- a rule\n${'  wrapped line\n'.repeat(N / 15)}- ${'x'.repeat(N)}\n`
+  fast('bulletItems and removeBullets, long items', () => init.removeBullets(bullets, init.bulletItems(bullets)))
+  fast('continuation lines of spaces', () => init.bulletItems(`- a\n${' '.repeat(N)}${LS}b`))
+  for (const u of ['e.g. ', 'a. ', 'a - ', '(', '`', 'a, ', 'approx. ']) {
+    const text = rep(u, ' end - of it all')
+    fast(`splitSentence ${JSON.stringify(u)}`, () => init.splitSentence(text))
+    fast(`ruleSlug ${JSON.stringify(u)}`, () => init.ruleSlug(text))
+  }
+})
+
 test('title matching, first person, capitalization and the [redacted] lint on 100K of one word', () => {
   for (const u of ['a', 'n', "n'", 'an ', 'me', '`', 'I/', '[redacted', 'never ']) {
     const text = rep(u, "n't")

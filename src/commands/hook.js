@@ -1,14 +1,21 @@
 // agentlore hook <session-start|session-end|post-commit>: entry points for the Claude Code hooks and the git post-commit hook.
 // A hook never blocks a session, never prints noise and never fails: every path exits 0 and nothing reaches stderr.
+// The one message for the developer is a one-time SessionStart `systemMessage` after a background run opened or
+// updated a pull request (see prNotice).
 // Payloads (https://code.claude.com/docs/en/hooks): every event gets { session_id, transcript_path, cwd, hook_event_name };
 // SessionStart adds `source` (startup|resume|clear|compact|fork), SessionEnd adds `reason` (clear|resume|logout|prompt_input_exit|other).
+// The hooks have no matcher on purpose: every SessionStart source starts the model with CLAUDE.md read from disk and
+// the earlier additionalContext gone (clear, compact) or old (resume, fork), so the stale block and conflict notes
+// belong in each; and capture after any SessionEnd reason is wanted. Claude Code waits for SessionStart before it
+// sends the first prompt, so the start-up cost matters: see hookCommand in src/settings.js for the local-first command.
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { hasConfig, loadConfig } from '../config.js'
-import { findRoot } from '../paths.js'
-import { writeFully } from '../util.js'
+import { loadState } from '../inbox.js'
+import { findRoot, stateDir } from '../paths.js'
+import { readJson, writeFully, writeJson } from '../util.js'
 
 export const BIN = fileURLToPath(new URL('../../bin/agentlore.js', import.meta.url))
 const EVENTS = ['session-start', 'session-end', 'post-commit']
@@ -152,7 +159,7 @@ export async function driftConflicts(root, config, load, deadline) {
   return Array.isArray(list) ? list.map(describe).map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean) : []
 }
 
-export const STALE_HEADER = 'agentlore: the team context below is newer than your local CLAUDE.md'
+export const STALE_HEADER = 'agentlore: the team context below is newer than your local CLAUDE.md; where they differ, follow this one'
 export const CONFLICT_HEADER = 'agentlore: your local instructions conflict with team rules. Follow the team rule, or propose a change to .agentlore/ instead of working around it.'
 
 /**
@@ -198,17 +205,95 @@ export function capText(text, chars = MAX_CONTEXT_CHARS, bytes = MAX_CONTEXT_BYT
   return fits(out, chars, bytes) ? out : note(0).slice(0, chars)
 }
 
+// --- the one-time PR notice ----------------------------------------------------------------------------------------
+// A background run (session end, post-commit) opens or updates a pull request under the developer's name. The next
+// SessionStart tells the developer once, as a `systemMessage` (shown to the user, not to the model). It reads what the
+// background command and promote already record (log.jsonl and state.json) and never calls gh, so it costs a few
+// file reads. `notice.json` in the private state dir remembers the newest run already announced.
+
+export const NOTICE_FILE = 'notice.json'
+/** Runs older than this are never announced (the first SessionStart after an upgrade, a long holiday). */
+export const NOTICE_MAX_AGE_MS = 7 * 24 * 3_600_000
+/** Background promote results that pushed learnings to a branch. */
+const PUSHED = new Set(['created', 'updated', 'pushed'])
+
+/**
+ * The complete lines in the last `bytes` of a file ([] when it is missing or unreadable).
+ * @param {string} file @param {number} [bytes]
+ */
+export function tailLines(file, bytes = 64 * 1024) {
+  /** @type {number|undefined} */
+  let fd
+  try {
+    fd = openSync(file, 'r')
+    const size = fstatSync(fd).size
+    const len = Math.min(size, bytes)
+    const buf = Buffer.alloc(len)
+    readSync(fd, buf, 0, len, size - len)
+    const lines = buf.toString('utf8').split('\n')
+    if (len < size) lines.shift() // the first line is cut
+    return lines.filter((l) => l.trim())
+  } catch { return [] } finally {
+    if (fd !== undefined) try { closeSync(fd) } catch {}
+  }
+}
+
+/** @param {unknown} s */
+const oneLine = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim().slice(0, 300)
+
+/**
+ * The notice for background runs that pushed learnings since the last notice: `{ text, ts }` (ts = the newest run
+ * announced), or null when there is nothing new.
+ * @param {string} root @param {any} config @param {number} [now]
+ * @returns {{ text: string, ts: string } | null}
+ */
+export function prNotice(root, config, now = Date.now()) {
+  const dir = stateDir(root)
+  const marker = readJson(join(dir, NOTICE_FILE), null)
+  const since = Math.max(Date.parse(marker?.ts ?? '') || 0, now - NOTICE_MAX_AGE_MS)
+  const runs = tailLines(join(dir, 'log.jsonl')).map((l) => { try { return JSON.parse(l) } catch { return null } })
+    .filter((e) => e && typeof e === 'object' && PUSHED.has(e.promote) && Number(e.promoted) > 0 && Date.parse(e.ts) > since)
+  if (!runs.length) return null
+  const state = /** @type {Record<string, any>} */ (loadState(root))
+  const n = runs.reduce((sum, e) => sum + Math.floor(Number(e.promoted)), 0)
+  const learnings = `${n} learning${n === 1 ? '' : 's'}`
+  const url = oneLine(state.openPr)
+  const number = url.match(/\/(?:pull|merge_requests)\/(\d+)/)?.[1]
+  const pr = `${config?.promote?.draft === false ? '' : 'draft '}PR${number ? ` #${number}` : ''}`
+  let text
+  if (url) {
+    text = runs.some((e) => e.promote === 'created')
+      ? `agentlore opened ${pr} with ${learnings} from your coding agent: ${url}`
+      : `agentlore added ${learnings} from your coding agent to ${pr}: ${url}`
+  } else {
+    const branch = oneLine(state.openBranch) || 'a branch'
+    const compare = oneLine(state.compareUrl)
+    text = `agentlore pushed ${learnings} from your coding agent to ${branch} but could not open a PR${compare ? `; open it here: ${compare}` : ''}`
+  }
+  if (!marker) text += ' (preview the next one: npx agentlore promote --dry-run; stop: npx agentlore pause)'
+  const ts = runs.map((e) => String(e.ts)).sort().at(-1) || new Date(now).toISOString()
+  return { text: text.slice(0, 1000), ts }
+}
+
+/** Records that the runs up to `ts` were announced. @param {string} root @param {string} ts */
+export const markNoticed = (root, ts) => writeJson(join(stateDir(root), NOTICE_FILE), { ts }, 0o600)
+
 /**
  * SessionStart work. Never writes to the working tree: when the generated files are behind `.agentlore/`, the freshly
  * rendered team block goes into `additionalContext` instead, so the agent runs with the current rules and nothing on
- * disk changes. Conflict warnings from drift go into the same `additionalContext`. Also keeps the git post-commit hook
- * (in .git/hooks, outside the working tree) in sync with `hooks.gitPostCommit`.
- * Returns the hook's stdout (the JSON object), or '' when there is nothing to tell the agent.
- * @param {string} root @param {{ deadline?: number, loadDrift?: () => Promise<any> }} [opts]
+ * disk changes. Conflict warnings from drift go into the same `additionalContext`. When a background run opened or
+ * updated a PR since the last session, a one-time `systemMessage` tells the developer (not after a compaction, which
+ * is not a moment the developer starts something). Also keeps the git post-commit hook (in .git/hooks, outside the
+ * working tree) in sync with `hooks.gitPostCommit`.
+ * Returns the hook's stdout (the JSON object), or '' when there is nothing to say.
+ * @param {string} root @param {{ deadline?: number, loadDrift?: () => Promise<any>, source?: string }} [opts]
  */
 export async function sessionStart(root, opts = {}) {
   const deadline = opts.deadline ?? Date.now() + START_BUDGET_MS
   const config = loadConfig(root)
+  /** @type {{ text: string, ts: string } | null} */
+  let notice = null
+  if (opts.source !== 'compact') { try { notice = prNotice(root, config) } catch {} }
   /** @type {string} */
   let stale = ''
   try {
@@ -230,8 +315,13 @@ export async function sessionStart(root, opts = {}) {
     stale = capText(stale, MAX_CONTEXT_CHARS - warn.length - room, MAX_CONTEXT_BYTES - Buffer.byteLength(warn, 'utf8') - room)
   }
   const parts = [stale, warn].filter(Boolean)
-  if (!parts.length) return ''
-  return JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') } })
+  /** @type {Record<string, any>} */
+  const out = {}
+  if (notice) {
+    try { markNoticed(root, notice.ts); out.systemMessage = notice.text } catch {} // never repeat a notice it could not record
+  }
+  if (parts.length) out.hookSpecificOutput = { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') }
+  return Object.keys(out).length ? JSON.stringify(out) : ''
 }
 
 /** Silences console/stream output for the rest of this process; the hook writes its one line with writeFully. */
@@ -259,7 +349,8 @@ export async function run(args, ctx) {
     const root = findRoot(cwd)
     if (!root || !hasConfig(root)) return 0
     if (event === 'session-start') {
-      const text = await sessionStart(root, { deadline: started + START_BUDGET_MS })
+      const source = typeof payload.source === 'string' ? payload.source : ''
+      const text = await sessionStart(root, { deadline: started + START_BUDGET_MS, source })
       if (text) writeFully(1, text + '\n') // all of it, also on a non-blocking pipe
       setTimeout(() => process.exit(0), 50).unref() // do not wait for a slow drift check to settle
     } else {

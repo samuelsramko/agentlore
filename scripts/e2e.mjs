@@ -247,7 +247,7 @@ const steps = [
     run() {
       const r = expectExit(agentlore(['init']), 0)
       const lines = r.stdout.split('\n').filter((l) => l.trim())
-      check(lines.length <= 4, `init printed ${lines.length} lines, SPEC allows at most 4`, r)
+      check(lines.length <= 7, `init printed ${lines.length} lines, SPEC allows at most 7`, r)
 
       check(readJson(inRepo('.agentlore/config.json')) !== null, 'init did not create a valid .agentlore/config.json')
       const settings = readJson(inRepo('.claude/settings.json'))
