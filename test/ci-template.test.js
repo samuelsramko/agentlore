@@ -4,10 +4,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { parseArgs, usageError } from '../src/cli.js'
+import { parseArgs, usageError, version } from '../src/cli.js'
+import { isGeneratedWorkflow } from '../src/commands/init.js'
 
 const workflow = readFileSync(new URL('../templates/workflow.yml', import.meta.url), 'utf8')
 const action = readFileSync(new URL('../action/action.yml', import.meta.url), 'utf8')
+const ciDoc = readFileSync(new URL('../docs/ci.md', import.meta.url), 'utf8')
+
+test('docs/ci.md shows the workflow exactly as init writes it (any pinned version)', () => {
+  const blocks = [...ciDoc.matchAll(/```yaml\n([\s\S]*?)```/g)].map((m) => m[1]).filter((b) => b.startsWith('# Installed by agentlore init'))
+  assert.equal(blocks.length, 1, 'docs/ci.md has one copy of the installed workflow')
+  assert.ok(isGeneratedWorkflow(blocks[0]), 'regenerate the workflow in docs/ci.md from templates/workflow.yml')
+  assert.ok(isGeneratedWorkflow(workflow.replaceAll('{{version}}', version())))
+})
 
 /** The text of one job in the workflow (from `  <name>:` to the next job). @param {string} name */
 function job(name) {

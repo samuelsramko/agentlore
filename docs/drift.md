@@ -11,24 +11,35 @@ agentlore drift [--json]
 ```
 
 ```
-agentlore drift: 1 conflict, 1 file out of date, 2 unshared learnings
-out of date  CLAUDE.md: run agentlore compile
+agentlore drift: 1 conflict, 1 file to be regenerated after the merge, 2 unshared learnings
+after merge  CLAUDE.md: behind .agentlore/ until the agentlore workflow's PR with the regenerated files merges; run agentlore compile to update it here now
 conflict     CLAUDE.local.md:3 "Use npm for installs." vs team rule use-pnpm
 inbox        2 local learnings not shared yet; the next promote opens a PR
 ```
 
-Exit 0 when in sync, 1 when anything below except the inbox needs attention, 2 when there is no `.agentlore/`.
-Pending learnings alone do not fail: promote shares them automatically. `--json` prints
-`{ ok, outOfDate, conflicts, inbox: { pending, inPr, openPr }, expired, stale, sources }`.
+Exit 0 when in sync, 1 when anything below except the inbox and files waiting for regeneration needs attention, 2
+when there is no `.agentlore/`. Pending learnings alone do not fail: promote shares them automatically. `--json`
+prints `{ ok, outOfDate, regenerating, conflicts, inbox: { pending, inPr, openPr }, expired, stale, sources }`.
 
 ## What it reports
 
 ### Out-of-date generated files
 
-`compile --check` against the configured targets. Usually this means you pulled new rules: the SessionStart hook
-then gives the agent the fresh team block without touching the files, and `agentlore compile` updates them on disk.
+`compile --check` against the configured targets. Pull requests change only `.agentlore/`, so right after you pull a
+merge the generated files are behind until the workflow's pull request with the regenerated files merges (see
+[ci.md](ci.md#the-compile-job)). Meanwhile the SessionStart hook gives Claude Code the fresh team block without
+touching the files. Other agents read the files on disk and see the old rules until then.
 
-Fix: `agentlore compile`.
+drift tells the two cases apart:
+
+- **after merge** (exit 0): the repository's agentlore workflow has the `compile` job, and the file is as it is in
+  your last commit (or its generated block is). That is the normal state after a merge. Fix: nothing; merge the pull
+  request the workflow opened. To update the files in your checkout now, run `agentlore compile`.
+- **out of date** (exit 1): there is no such workflow, so nothing regenerates the files (run `agentlore compile` and
+  commit the result), or the file differs from your last commit too: its generated block was edited by hand or
+  compiled from an older `.agentlore/` (run `agentlore compile`).
+
+`outOfDate` in `--json` lists both kinds; `regenerating` lists the first.
 
 ### Local files that contradict a team rule
 

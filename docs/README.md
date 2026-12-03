@@ -4,23 +4,28 @@ Start with the [project README](../README.md) for the overview and the quickstar
 
 ## Concepts
 
-- [How it works](how-it-works.md): the flow from an agent's local memory to a merged team rule, with a diagram; the file formats, compile targets, capture, promote, hooks and local state.
-- [CI](ci.md): the GitHub Action, its `check` and `review` modes, and the workflow `init` installs.
+- [How it works](how-it-works.md): the flow from an agent's local memory to a merged team rule, with a diagram; the file formats, compile targets, capture, promote, hooks, local state and configuration.
+- [CI](ci.md): the workflow `init` installs (the `check`, `compile` and `review` jobs), the GitHub setting the `compile` job needs, and the GitHub Action.
+- [Hooks](hooks.md): what the SessionStart and SessionEnd hooks do and cost, and the background run.
 
 ## Commands
 
 | Command | Doc | In one line |
 |---|---|---|
-| `agentlore init` | [init.md](init.md) | Set up `.agentlore/`, the Claude Code hooks and CI in a repository. Run once. |
-| `agentlore compile` | [compile.md](compile.md) | Write the team block into CLAUDE.md, AGENTS.md, Cursor, Copilot and Windsurf files; `--check` for CI. |
+| `agentlore init` | [init.md](init.md) | Set up `.agentlore/`, the Claude Code hooks and the workflow in a repository. Run once. |
+| `agentlore compile` | [compile.md](compile.md) | Write the team block into CLAUDE.md, AGENTS.md, Cursor, Copilot and Windsurf files; `--check` and `--pr` for CI. |
 | `agentlore capture` | [capture.md](capture.md) | Collect local learnings into your private inbox, scrubbed. |
 | `agentlore promote` | [promote.md](promote.md) | Open or update a draft pull request with your learnings. Merging approves them. |
-| `agentlore hook`, `agentlore background` | [hooks.md](hooks.md) | What the SessionStart and SessionEnd hooks do, and the background run. |
-| `agentlore lint` | [lint.md](lint.md) | Check rules for schema, size budget, secrets, prompt injection, conflicts, duplicates and stale refs. |
+| `agentlore status` | [status.md](status.md) | Your inbox, the last run, your last pull request, and why auto-promote is not running. |
+| `agentlore pause`, `agentlore resume` | [pause.md](pause.md) | Stop or restart the background runs for you in one repository. |
+| `agentlore uninstall` | [uninstall.md](uninstall.md) | Remove the hooks, the workflow and the generated blocks. |
+| `agentlore lint` | [lint.md](lint.md) | Check rules for schema, size budget, secrets, prompt-injection patterns, conflicts, duplicates and stale refs. |
 | `agentlore drift` | [drift.md](drift.md) | Compare what your agent loads with the team's context. |
 | `agentlore prune` | [prune.md](prune.md) | Find expired, stale and duplicate rules; the weekly review issue. |
+| `agentlore hook`, `agentlore background` | [hooks.md](hooks.md) | Internal: what the hooks run. |
 
-`agentlore status` shows your inbox, the last background run and open agentlore pull requests. `agentlore --help` lists every command and flag.
+`agentlore --help` lists the commands, and `agentlore <command> --help` (or `agentlore help <command>`) prints a
+command's flags without running it. A flag a command does not take exits 2.
 
 ## Reference
 

@@ -82,6 +82,33 @@ test('schema: duplicate ids are reported on every file that uses them', () => {
   assert.match(findings[0].message, /decision id "0003" is also used by .agentlore\/decisions\/0003-b\.md/)
 })
 
+test('schema: a duplicate decision number says how to fix it: the next free number', () => {
+  // Two pull requests each added decision 0002; 0005 is the highest number, so 0006 is free.
+  const findings = checkSchema([], [
+    doc('.agentlore/decisions/0002-use-the-ledger.md', { id: '0002', title: 'Use the ledger', status: 'accepted' }),
+    doc('.agentlore/decisions/0002-queue-emails.md', { id: '0002', title: 'Queue emails', status: 'accepted' }),
+    doc('.agentlore/decisions/0005-cache-reads.md', { id: '0005', title: 'Cache reads', status: 'accepted' }),
+  ])
+  assert.equal(findings.length, 2)
+  for (const f of findings) {
+    assert.match(f.message, /; renumber one of them with the next free number: rename its file to 0006-<slug>\.md and set id: "0006"$/)
+  }
+  // Three files with one number, and a second clash: each clash gets numbers of its own.
+  const more = checkSchema([], [
+    doc('.agentlore/decisions/0001-a.md', { id: '0001', title: 'A', status: 'accepted' }),
+    doc('.agentlore/decisions/0001-b.md', { id: '0001', title: 'B', status: 'accepted' }),
+    doc('.agentlore/decisions/0001-c.md', { id: '0001', title: 'C', status: 'accepted' }),
+    doc('.agentlore/decisions/0002-d.md', { id: '0002', title: 'D', status: 'accepted' }),
+    doc('.agentlore/decisions/0002-e.md', { id: '0002', title: 'E', status: 'accepted' }),
+  ]).map((f) => f.message).filter((m) => /is also used by/.test(m))
+  assert.equal(more.length, 5)
+  assert.ok(more.filter((m) => /decision id "0001"/.test(m)).every((m) => /next free numbers 0003, 0004 \(file name and id\)$/.test(m)), more.join('\n'))
+  assert.ok(more.filter((m) => /decision id "0002"/.test(m)).every((m) => /rename its file to 0005-<slug>\.md and set id: "0005"$/.test(m)), more.join('\n'))
+  // Rules: the id is the file name, so the fix is another id and a matching file name.
+  const rules = checkSchema([rule('use-pnpm', 'A'), { ...rule('use-pnpm', 'B'), rel: '.agentlore/rules/use-pnpm-copy.md' }], []).map((f) => f.message)
+  assert.ok(rules.some((m) => /rule id "use-pnpm" is also used by .*; give one of them another id and rename its file to match$/.test(m)), rules.join('\n'))
+})
+
 test('isIsoDate accepts real YYYY-MM-DD dates only', () => {
   assert.equal(isIsoDate('2026-12-02'), true)
   assert.equal(isIsoDate('2024-02-29'), true)

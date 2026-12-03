@@ -4,18 +4,21 @@ All notable changes to agentlore are listed here. The format follows [Keep a Cha
 
 ## 0.1.0 (unreleased)
 
-First release.
+First release. Team memory for coding agents: what each developer's agent learns becomes a reviewed, shared rule, through draft pull requests to `.agentlore/` and generated blocks in CLAUDE.md, AGENTS.md, Copilot instructions and Cursor and Windsurf rules. Node.js 18 or later, no runtime dependencies, no install scripts.
 
 ### Added
 
-- `agentlore init`: sets up `.agentlore/` (config, rules, decisions), merges SessionStart and SessionEnd hooks into `.claude/settings.json`, installs `.github/workflows/agentlore.yml` and compiles. Detects targets from existing files. Idempotent. `--import` turns bullets from an existing CLAUDE.md or AGENTS.md into rules; `--no-hooks` and `--no-ci` opt out.
-- `agentlore compile [--check]`: renders approved rules and accepted decisions into CLAUDE.md, AGENTS.md, `.cursor/rules/`, `.github/copilot-instructions.md` and `.windsurf/rules/`, between markers where the file is shared. Enforces a line budget (default 200).
-- `agentlore capture`: collects learnings from Claude Code memory, `CLAUDE.local.md`, Codex memories and local Cursor rules, and optionally from transcripts through the local `claude` CLI. Reads changed files only, skips personal entries, drops what the team already has, and scrubs secrets, emails and home paths.
-- `agentlore promote [--dry-run]`: turns the inbox into a branch and a draft pull request from a temporary worktree, without touching the working tree. Matching rules get their `seen` count and authors updated instead of being duplicated.
-- `agentlore hook session-start|session-end|post-commit` and `agentlore background`: the hooks that run capture and promote in the background. They never block a session and always exit 0.
-- `agentlore lint [--strict]`: checks schema, size budget, secrets, prompt injection, conflicts, duplicates, expiry and stale refs.
+- `agentlore init`: sets up `.agentlore/` (config, rules, decisions, a README), merges a SessionStart and a SessionEnd hook into `.claude/settings.json` as a text edit, installs `.github/workflows/agentlore.yml` and compiles. Detects targets from existing files and adds `claude` when the hooks are installed. Says when pull requests will open, how to preview and pause them, and which GitHub setting the workflow needs; warns when `gh` is missing. Idempotent. `--import` turns bullets of an existing CLAUDE.md or AGENTS.md into rules, `--remove-originals` deletes the imported lines, `--no-hooks` and `--no-ci` opt out, `--ci` adds the workflow on a non-GitHub origin. With `agentlore` as a devDependency, the hooks run the installed binary first.
+- `agentlore capture`: collects learnings from Claude Code memory, Codex memories and local Cursor rules, and optionally from `CLAUDE.local.md`, user-level files and session transcripts (the last two need the team config and the developer's own opt-in). Reads changed files only, with size limits; the first run reads the last 30 days (`capture.backfillDays`). Skips personal and first-person entries, scrubs secrets, emails and home paths, drops any learning with a secret or an email, and skips learnings the team already has (same text, similar words or a near-identical title).
+- `agentlore promote`: turns the inbox into a draft pull request that changes only `.agentlore/`, from a temporary worktree, without touching the working tree. One open pull request per developer, at most 15 learnings each (`promote.maxPerPr`). A learning another developer's agent already contributed raises the rule's `seen` count. New decisions are added as `accepted`. The pull request body shows the line agents will read and how to edit it. `--dry-run` and `--verbose` show what would leave the machine. Without `gh`, it pushes the branch and prints a compare URL.
+- `agentlore compile`: renders approved rules and accepted decisions into every target, between markers where the file is shared, within a line budget (default 200). `--check` reports out-of-date files; `--check --base <ref>` passes files a pull request leaves unchanged and fails on hand edits; `--pr` regenerates the files after a merge in one pull request on `agentlore/compile`.
+- `agentlore hook session-start|session-end|post-commit` and `agentlore background`: the hooks. SessionStart gives Claude Code the fresh team block when the files are behind, notes local instructions that contradict a team rule, and tells the developer once when a background run opened or updated their pull request. SessionEnd starts capture and promote in a detached background run. Hooks never block a session and always exit 0. Optional git post-commit hook (`hooks.gitPostCommit`).
+- `agentlore lint [--strict]`: checks schema, size budget, secrets, prompt-injection patterns, leftover `[redacted]` placeholders, conflicts, duplicates, expiry and stale refs. A duplicate decision number names the next free number.
 - `agentlore drift`: compares what the local agent loads with the team context.
-- `agentlore prune [--write] [--issue]`: reports expired, stale and duplicate rules; removes them through a pull request; keeps a weekly review issue up to date in CI.
-- `agentlore status`: inbox, last background run and open agentlore pull requests.
-- GitHub Action (`action/`) with `check` and `review` modes.
-- `scripts/e2e.mjs`: an end-to-end test of the whole lifecycle in a sandbox.
+- `agentlore prune [--write] [--in-place] [--pr] [--issue]`: reports expired, stale and duplicate rules, removes them in place or through a pull request, and keeps a weekly review issue up to date in CI.
+- `agentlore status`: inbox, last run, the state of your last agentlore pull request, and why auto-promote is not running.
+- `agentlore pause` and `agentlore resume`: stop or restart the background runs for one developer in one repository.
+- `agentlore uninstall [--dry-run] [--purge]`: removes the hooks, the workflow, the generated blocks and the post-commit hook.
+- Every command takes `--help`, `--json`, `--quiet` and `--cwd`; unknown flags exit 2.
+- The GitHub workflow (`check`, `compile` and `review` jobs) and a composite GitHub Action (`action/`) with `check`, `compile` and `review` modes.
+- `scripts/e2e.mjs`: an end-to-end test of the whole loop in a sandbox.

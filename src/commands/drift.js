@@ -1,15 +1,17 @@
 // agentlore drift [--json]: what the local agent actually loads versus the team's context. Reports generated files
-// out of date with .agentlore/, local instruction files that contradict a team rule, local learnings not yet shared,
-// and team rules that are expired or stale. See SPEC.md "Drift" and docs/drift.md.
+// out of date with .agentlore/ (those the workflow regenerates after a merge do not fail), local instruction files
+// that contradict a team rule, local learnings not yet shared, and team rules that are expired or stale. See SPEC.md
+// "Drift" and docs/drift.md.
 //
 // conflictsForSession(root, config) is the fast path for the SessionStart hook: no git, no compile, no state
 // dir, never throws, at most 3 short strings, a time budget of 700 ms. Local files are untrusted (a tracked
 // .cursor/rules file comes from anyone's pull request), so reads are capped and nothing from them, not even a file
 // name, reaches the agent's context: only a fixed description of the source and the title of a team rule that
 // passes the injection check.
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { BEGIN, END, NOTE, compile, inline } from '../compile.js'
+import { BEGIN, END, NOTE, compile, extractBlock, findBlock, inline, isBlockFile } from '../compile.js'
+import { showFile } from '../git.js'
 import { listCandidates, loadState } from '../inbox.js'
 import { isActiveRule, loadRules } from '../model.js'
 import { claudeDir, claudeMemoryDir, ctxDir, tildify } from '../paths.js'
@@ -81,6 +83,24 @@ function linksMarkdown(l) {
   return false
 }
 
+/** A lone CR or U+2028/2029 left in a line after splitting on \n: `.` does not match them. */
+const LINE_BREAK = /[\r\u2028\u2029]/
+
+/**
+ * The value of a front matter line `description: <value>`, or null for any other line. Same result as
+ * `/^description:\s*(.*)$/`, without its quadratic backtracking: that regex gives back the whitespace run one
+ * character at a time when a line break follows it, so 100 KB of spaces took seconds. Here the whitespace is skipped
+ * once, and a value that still holds a line break is not a description (as the regex would not match it).
+ * @param {string} line
+ */
+export function descriptionValue(line) {
+  if (!line.startsWith('description:')) return null
+  let i = 'description:'.length
+  while (i < line.length && /\s/.test(line[i])) i++
+  const value = line.slice(i)
+  return LINE_BREAK.test(value) ? null : value
+}
+
 /**
  * Blanks every line an agent would not read as an instruction (front matter, code fences, headings, HTML
  * comments, a agentlore block, links to memory files), keeping line numbers intact.
@@ -93,8 +113,8 @@ export function proseOnly(text, opts = {}) {
     const close = lines.indexOf('---', 1)
     if (close !== -1) {
       for (let i = 0; i <= close; i++) {
-        const d = opts.keepDescription && lines[i].match(/^description:\s*(.*)$/)
-        lines[i] = d ? d[1].replace(/^["']|["']$/g, '') : ''
+        const d = opts.keepDescription ? descriptionValue(lines[i]) : null
+        lines[i] = d !== null ? d.replace(/^["']|["']$/g, '') : ''
       }
       start = close + 1
     }
@@ -289,8 +309,62 @@ export function drift(root, config, opts = {}) {
   const { rules, decisions } = loadDocs(root)
   const expired = rules.filter((r) => isExpired(r, on)).map((r) => ({ rule: r.id, file: r.rel, expires: String(r.data.expires) }))
   const stale = staleRefs(root, liveDocs(rules, decisions, on)).map(({ doc, ref, reason }) => ({ id: doc.id, file: doc.rel, ref, reason }))
-  const ok = !outOfDate.length && !conflicts.length && !expired.length && !stale.length
-  return { ok, outOfDate, conflicts, inbox: { pending, inPr, openPr }, expired, stale, sources: sources.map((s) => s.label) }
+  // Right after a merge the generated files are behind .agentlore/ until the workflow's PR with the regenerated files
+  // merges. That is the normal state, not drift: such files are reported as `regenerating` and do not fail.
+  const regenerating = outOfDate.length && workflowRegenerates(root) ? unchangedSinceHead(root, outOfDate) : []
+  const behind = outOfDate.filter((f) => !regenerating.includes(f))
+  const ok = !behind.length && !conflicts.length && !expired.length && !stale.length
+  return { ok, outOfDate, regenerating, conflicts, inbox: { pending, inPr, openPr }, expired, stale, sources: sources.map((s) => s.label) }
+}
+
+/** The workflow init installs. */
+const WORKFLOW_FILE = '.github/workflows/agentlore.yml'
+
+/**
+ * True when this repo's agentlore workflow regenerates the instruction files after merges (the `compile` job, or the
+ * Action in compile mode). @param {string} root
+ */
+export function workflowRegenerates(root) {
+  return /\bcompile --pr\b|\bmode:\s*['"]?compile\b/.test(readCapped(join(root, WORKFLOW_FILE)))
+}
+
+/**
+ * The files of `files` that are as they are in the last commit (the whole file, or its generated block). They are
+ * behind `.agentlore/` only because `.agentlore/` changed (a merge, or an edit not merged yet), so the workflow
+ * regenerates them after the merge. A file edited since the commit, or missing from it, is not among them.
+ * @param {string} root @param {string[]} files
+ */
+export function unchangedSinceHead(root, files) {
+  return files.filter((rel) => {
+    const before = showFile(root, 'HEAD', rel)
+    let now = null
+    try { if (!lstatSync(join(root, rel)).isSymbolicLink()) now = readFileSync(join(root, rel), 'utf8') } catch {}
+    if (before === null || now === null) return false
+    return before === now || (isBlockFile(rel) && Boolean(findBlock(before)) === Boolean(findBlock(now)) && extractBlock(before) === extractBlock(now))
+  })
+}
+
+/** @param {string[]} files */
+const itOrThem = (files) => (files.length === 1 ? 'it' : 'them')
+
+/**
+ * The row for generated files behind `.agentlore/` only until the workflow's PR with the regenerated files merges.
+ * @param {string[]} files
+ */
+export function regeneratingNote(files) {
+  return `${files.join(', ')}: behind .agentlore/ until the agentlore workflow's PR with the regenerated files merges; ` +
+    `run agentlore compile to update ${itOrThem(files)} here now`
+}
+
+/**
+ * The row for generated files that are out of date otherwise: without the workflow nothing regenerates them, and with
+ * it, a file that differs from the last commit was changed here (by hand, or by an older compile).
+ * @param {string[]} files @param {boolean} workflow
+ */
+export function outOfDateNote(files, workflow) {
+  return workflow
+    ? `${files.join(', ')}: differs from .agentlore/ and from the last commit; run agentlore compile`
+    : `${files.join(', ')}: behind .agentlore/; run agentlore compile and commit the result`
 }
 
 /** @param {string[]} args @param {any} ctx @returns {Promise<number>} */
@@ -302,9 +376,11 @@ export async function run(args, ctx) {
   const r = drift(ctx.root, ctx.config)
   if (ctx.json) { ctx.emit(r); return r.ok ? 0 : 1 }
 
+  const behind = r.outOfDate.filter((f) => !r.regenerating.includes(f))
   const parts = []
   if (r.conflicts.length) parts.push(plural(r.conflicts.length, 'conflict'))
-  if (r.outOfDate.length) parts.push(`${plural(r.outOfDate.length, 'file')} out of date`)
+  if (behind.length) parts.push(`${plural(behind.length, 'file')} out of date`)
+  if (r.regenerating.length) parts.push(`${plural(r.regenerating.length, 'file')} to be regenerated after the merge`)
   if (r.expired.length) parts.push(`${r.expired.length} expired`)
   if (r.stale.length) parts.push(plural(r.stale.length, 'stale ref'))
   if (r.inbox.pending) parts.push(plural(r.inbox.pending, 'unshared learning'))
@@ -314,7 +390,8 @@ export async function run(args, ctx) {
   }
   ctx.out(`agentlore drift: ${parts.join(', ')}`)
   const row = (/** @type {string} */ k, /** @type {string} */ v) => ctx.out(`${k.padEnd(11)}  ${v}`)
-  if (r.outOfDate.length) row('out of date', `${r.outOfDate.join(', ')}: run agentlore compile`)
+  if (behind.length) row('out of date', outOfDateNote(behind, workflowRegenerates(ctx.root)))
+  if (r.regenerating.length) row('after merge', regeneratingNote(r.regenerating))
   for (const c of r.conflicts.slice(0, 10)) row('conflict', `${c.source}:${c.line} "${c.excerpt}" vs team rule ${c.rule}`)
   if (r.conflicts.length > 10) row('conflict', `and ${r.conflicts.length - 10} more (--json for all)`)
   if (r.inbox.pending) row('inbox', `${plural(r.inbox.pending, 'local learning')} not shared yet; the next promote opens a PR`)

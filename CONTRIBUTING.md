@@ -14,7 +14,7 @@ Thanks for helping. Bug reports, small fixes and documentation improvements are 
 ## Code layout
 
 - `bin/agentlore.js`: the entry point.
-- `src/cli.js`: argument parsing and dispatch.
+- `src/cli.js`: argument parsing, dispatch, and each command's usage and flags (`SPECS`). A new flag must be added there, or the CLI rejects it with exit 2.
 - `src/commands/<name>.js`: one module per command, exporting `async function run(args, ctx)` that returns an exit code. `ctx` is `{ cwd, root, config, json, quiet, flags, out, err, emit }`.
 - `src/`: shared modules (front matter, config, model, compile, scrub, inbox, paths, util).
 - `action/action.yml`: the GitHub Action.

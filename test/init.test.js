@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { BEGIN } from '../src/compile.js'
 import { version } from '../src/cli.js'
 import { parse } from '../src/frontmatter.js'
-import { bulletItems, bulletLines, hasLocalAgentlore, removeBullets, ruleSlug, splitSentence } from '../src/commands/init.js'
+import { CI_SETTING_LINE, bulletItems, bulletLines, hasLocalAgentlore, removeBullets, ruleSlug, splitSentence } from '../src/commands/init.js'
 import { hookCommand, installHooks, parseInstalled, upgradeCommand } from '../src/settings.js'
 import { cleanup, cli, env, git, plainDir, read, readJsonFile, repo, snapshot, writeFiles } from './helpers.js'
 
@@ -47,6 +47,7 @@ test('init sets up a fresh repo, says that PRs open at session end, and suggests
     'wrote .agentlore/, .claude/settings.json, .github/workflows/agentlore.yml, CLAUDE.md, AGENTS.md',
     'when a Claude Code session ends, agentlore opens or updates a draft pull request with what your agent learned (at most once a day)',
     'preview it: npx agentlore promote --dry-run; opt out for yourself: npx agentlore pause',
+    CI_SETTING_LINE,
     'next: commit these files on a branch and open a pull request into main; once it merges, the rest is automatic',
   ])
   assert.doesNotMatch(r.stdout, /\bpush\b/)
@@ -55,7 +56,12 @@ test('init sets up a fresh repo, says that PRs open at session end, and suggests
   assert.deepEqual(readJsonFile(root, '.agentlore/config.json'), { version: 1, targets: ['claude', 'agents'] })
   assert.ok(existsSync(join(root, '.agentlore', 'rules')))
   assert.ok(existsSync(join(root, '.agentlore', 'decisions')))
-  assert.match(read(root, '.agentlore/README.md'), /pull request/)
+  // The README says what reviewers do (edit .agentlore/ only) and that the workflow regenerates the files after merges.
+  const readme = read(root, '.agentlore/README.md')
+  assert.match(readme, /pull request/)
+  assert.match(readme, /Reviewers only edit files in \.agentlore\/; nothing needs to be run\./)
+  assert.match(readme, /After each merge, the agentlore workflow regenerates CLAUDE\.md, AGENTS\.md/)
+  assert.doesNotMatch(readme, /CI\s+checks that it is up to date/)
   assert.deepEqual(readJsonFile(root, '.claude/settings.json'), { hooks: { SessionStart: [ours('session-start')], SessionEnd: [ours('session-end')] } })
 
   const wf = read(root, '.github/workflows/agentlore.yml')
@@ -79,6 +85,32 @@ test('init sets up a fresh repo, says that PRs open at session end, and suggests
   assert.equal(again.code, 0, again.stderr)
   assert.doesNotMatch(again.stdout, /session ends|promote --dry-run/)
   assert.match(again.lines.at(-1), /^next: commit these files on a branch and open a pull request into trunk; once it merges/)
+})
+
+test('init names the GitHub setting the compile job needs only when it adds the workflow', posix, () => {
+  const ci = (/** @type {{ lines: string[] }} */ r) => r.lines.filter((l) => l === CI_SETTING_LINE).length
+  assert.match(CI_SETTING_LINE, /"Allow GitHub Actions to create and approve pull requests"/)
+  assert.match(CI_SETTING_LINE, /AGENTLORE_TOKEN/)
+  const root = repo()
+  const first = cliEnv(root, { PATH: pathWith(true) }, 'init')
+  assert.equal(ci(first), 1, first.stdout)
+  assert.ok(first.lines.length <= 7, first.stdout)
+  // a later run that only moves the pins forward, or changes targets, does not repeat it
+  writeFiles(root, { '.github/workflows/agentlore.yml': read(root, '.github/workflows/agentlore.yml').replaceAll(`agentlore@${V}`, 'agentlore@0.0.1') })
+  const again = cliEnv(root, { PATH: pathWith(true) }, 'init', '--targets', 'claude')
+  assert.equal(again.code, 0, again.stderr)
+  assert.match(again.stdout, /\.github\/workflows\/agentlore\.yml/)
+  assert.equal(ci(again), 0, again.stdout)
+  // not with --no-ci, and not when origin is on another host (no workflow is added)
+  assert.equal(ci(cliEnv(repo(), { PATH: pathWith(true) }, 'init', '--no-ci')), 0)
+  const lab = repo()
+  git(lab, 'remote', 'add', 'origin', 'git@gitlab.com:team/app.git')
+  assert.equal(ci(cliEnv(lab, { PATH: pathWith(true) }, 'init')), 0)
+  // the worst case stays within 7 lines: claude added to targets, --import, the PR lines and the CI line
+  const most = cliEnv(repo({ 'AGENTS.md': '# Agents\n\n- Use pnpm, not npm. The lockfile is pnpm-lock.yaml.\n' }), { PATH: pathWith(true) }, 'init', '--import')
+  assert.equal(most.code, 0, most.stderr)
+  assert.equal(ci(most), 1, most.stdout)
+  assert.equal(most.lines.length, 7, most.stdout)
 })
 
 test('without hooks no pull requests open by themselves, so init leaves the PR lines out', posix, () => {
@@ -193,7 +225,7 @@ test('--import turns top-level bullets into rules and keeps the original lines',
   const root = repo({ 'CLAUDE.md': claude, 'AGENTS.md': agents })
   const r = cli(root, 'init', '--import')
   assert.equal(r.code, 0, r.stderr)
-  assert.ok(r.lines.length <= 6, r.stdout)
+  assert.ok(r.lines.length <= 7, r.stdout)
   assert.match(r.stdout, /imported 4 rules from CLAUDE\.md, AGENTS\.md \(skipped 1 .*\); the original lines are still there: npx agentlore init --import --remove-originals deletes exactly those\n/)
 
   const files = readdirSync(join(root, '.agentlore', 'rules')).filter((f) => f.endsWith('.md')).sort()
@@ -309,8 +341,8 @@ test('in an AGENTS.md-only repo init adds the claude target, since the hooks are
   const root = repo({ 'AGENTS.md': '# Agents\n' })
   const r = cliEnv(root, { PATH: pathWith(true) }, 'init', '--no-ci')
   assert.equal(r.code, 0, r.stderr)
-  assert.equal(r.lines[0], 'agentlore: set up for claude, agents')
-  assert.equal(r.lines[1], 'added the claude target: the hooks are for Claude Code, which reads the team rules from CLAUDE.md')
+  assert.equal(r.lines[0], 'agentlore: set up for claude, agents (claude added: the hooks are for Claude Code, which reads the team rules from CLAUDE.md)')
+  assert.match(r.lines[1], /^wrote /)
   assert.deepEqual(readJsonFile(root, '.agentlore/config.json').targets, ['claude', 'agents'])
   assert.ok(read(root, 'CLAUDE.md').includes(BEGIN))
   assert.deepEqual(JSON.parse(cliEnv(repo({ 'AGENTS.md': '# A\n' }), { PATH: pathWith(true) }, 'init', '--no-ci', '--json').stdout).addedTargets, ['claude'])
