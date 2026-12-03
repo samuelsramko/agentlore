@@ -49,13 +49,51 @@ function readTail(file, max = MAX_READ_BYTES) {
   } finally { closeSync(fd) }
 }
 
+const TAG = '(system-reminder|command-[a-z-]+|local-command-[a-z-]+|bash-[a-z-]+)'
+const OPEN = new RegExp(`<${TAG}>`, 'g')
+const CLOSE = new RegExp(`</${TAG}>`, 'g')
+
+/**
+ * Removes `<system-reminder>...</system-reminder>` and command/bash blocks in one pass. A lazy
+ * `<x>[\s\S]*?</x>` rescans the rest of the turn for every unclosed tag; here each opening tag takes the next
+ * closing tag of the same name from a list built once. Unclosed tags stay, as with the regex.
+ * @param {string} text
+ */
+export function stripBlocks(text) {
+  /** @type {Map<string, number[]>} closing tag positions by name, ascending */
+  const closes = new Map()
+  for (const m of text.matchAll(CLOSE)) {
+    const list = closes.get(m[1]) || []
+    list.push(m.index ?? 0)
+    closes.set(m[1], list)
+  }
+  if (!closes.size) return text
+  /** @type {Map<string, number>} */
+  const next = new Map()
+  let out = ''
+  let at = 0
+  OPEN.lastIndex = 0
+  for (let m; (m = OPEN.exec(text));) {
+    const list = closes.get(m[1])
+    if (!list) continue
+    let i = next.get(m[1]) ?? 0
+    while (i < list.length && list[i] < OPEN.lastIndex) i++
+    next.set(m[1], i)
+    if (i === list.length) continue
+    out += text.slice(at, m.index)
+    at = list[i] + m[1].length + 3
+    OPEN.lastIndex = at
+  }
+  return out + text.slice(at)
+}
+
 /**
  * User and assistant text turns from a Claude Code JSONL transcript (no tool calls or outputs), scrubbed.
  * Lines are split on \n only (JSON strings may contain U+2028); unparseable lines are skipped.
  * @param {string} jsonl @param {number} [maxTurns] @returns {string[]}
  */
 export function transcriptTurns(jsonl, maxTurns = MAX_TURNS) {
-  /** @type {string[]} */
+  /** @type {Array<{ role: string, t: string }>} */
   const turns = []
   for (const line of String(jsonl ?? '').split('\n')) {
     if (!line.trim()) continue
@@ -67,15 +105,13 @@ export function transcriptTurns(jsonl, maxTurns = MAX_TURNS) {
     const parts = []
     if (typeof content === 'string') parts.push(content)
     else if (Array.isArray(content)) for (const b of content) if (b && b.type === 'text' && typeof b.text === 'string') parts.push(b.text)
-    let t = parts.join('\n')
-      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
-      .replace(/<(command-[a-z-]+|local-command-[a-z-]+|bash-[a-z-]+)>[\s\S]*?<\/\1>/g, '')
-      .trim()
+    let t = stripBlocks(parts.join('\n')).trim()
     if (!t) continue
     if (t.length > MAX_TURN_CHARS) t = t.slice(0, MAX_TURN_CHARS) + ' [...]'
-    turns.push(`${e.type === 'assistant' ? 'Assistant' : 'User'}: ${scrub(t).text}`)
+    turns.push({ role: e.type === 'assistant' ? 'Assistant' : 'User', t })
   }
-  const last = turns.slice(-maxTurns)
+  // Only the turns that are kept get scrubbed.
+  const last = turns.slice(-maxTurns).map(({ role, t }) => `${role}: ${scrub(t).text}`)
   let total = last.reduce((n, t) => n + t.length + 2, 0)
   while (last.length > 1 && total > MAX_TOTAL_CHARS) total -= /** @type {string} */ (last.shift()).length + 2
   return last

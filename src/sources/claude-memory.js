@@ -8,13 +8,13 @@
 //     originSessionId: ...  modified: ...
 // and a markdown body: the fact or rule, then optional "**Why:**" and "**How to apply:**" paragraphs and
 // [[wikilinks]] to other memories. MEMORY.md is an index of `- [Title](file.md) — hook` lines.
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { claudeDir, claudeProjectKey } from '../paths.js'
 import { normalize } from '../util.js'
 import {
-  cleanInline, displayPath, isDir, isImperative, looksPersonal, readSource, repoRoots, sentences, splitLearning,
-  takeSentences, titleInfo,
+  cleanInline, displayPath, isDir, isImperative, looksPersonal, readSource, repoRoots, sentences, skippedNote,
+  splitLearning, takeBudget, takeSentences, titleInfo,
 } from './common.js'
 
 export const id = 'claude-memory'
@@ -32,8 +32,9 @@ export function parseMemory(text) {
   /** @type {Record<string, any>} */
   const data = {}
   const lines = m[1].split('\n')
+  // `[\s\S]*` rather than `(.*)$`: a lone \r or U+2028 in a line would make `\s*(.*)$` backtrack quadratically.
   for (let i = 0; i < lines.length; i++) {
-    const kv = lines[i].match(/^([A-Za-z0-9_.-]+):\s*(.*)$/)
+    const kv = lines[i].match(/^([A-Za-z0-9_.-]+):\s*([\s\S]*)/)
     if (!kv) continue
     const [, key, raw] = kv
     if (raw === '' || /^[>|][+-]?$/.test(raw)) {
@@ -42,7 +43,7 @@ export function parseMemory(text) {
       const block = []
       while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1])) {
         i++
-        const sub = lines[i].match(/^\s+([A-Za-z0-9_.-]+):\s*(.*)$/)
+        const sub = lines[i].match(/^\s+([A-Za-z0-9_.-]+):\s*([\s\S]*)/)
         if (sub && raw === '') nested[sub[1]] = scalar(sub[2])
         else block.push(lines[i].trim())
       }
@@ -62,7 +63,9 @@ function scalar(raw) {
   return s
 }
 
-const SECTION = /^\s*(?:[-*+]\s+)?(?:\*\*|__|\*|_)?(why|how to apply|how to use it|reason)\s*(?:\*\*|__|\*|_)?\s*:\s*(?:\*\*|__|\*|_)?\s*(.*)$/i
+// The head of a "**Why:**" / "How to apply:" line; the text after it is taken with slice. No two `\s*` touch
+// (`why\s*(?:\*\*)?\s*:` backtracks quadratically on "why" + spaces) and nothing after the colon can fail.
+const SECTION = /^\s*(?:[-*+]\s+)?(?:\*\*|__|\*|_)?(why|how to apply|how to use it|reason)\s*(?:(?:\*\*|__|\*|_)\s*)?:/i
 
 /**
  * Splits a memory body into the main text and its "How to apply" text, dropping "Why:" (the backstory),
@@ -87,12 +90,13 @@ export function memoryBody(body) {
     const sec = line.match(SECTION)
     if (sec) {
       section = /^how/i.test(sec[1]) ? 'how' : 'why'
-      if (sec[2].trim()) parts[section].push(sec[2].trim())
+      const rest = line.slice(sec[0].length).replace(/^\s*(?:\*\*|__|\*|_)?/, '').trim()
+      if (rest) parts[section].push(rest)
       continue
     }
-    if (/^\s*(?:related|see also|see)\s*:/i.test(line) || /^\s*(?:[-*+]\s+)?\[\[[^\]]+\]\]\s*$/.test(line)) continue
+    if (/^\s*(?:related|see also|see)\s*:/i.test(line) || /^\s*(?:[-*+]\s+)?\[\[[^\][]+\]\]\s*$/.test(line)) continue
     let t = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, '').replace(/^\s*>\s?/, '').trim()
-    if (isBullet && !/[.!?:;]$/.test(t)) t += '.'
+    if (isBullet && !'.!?:;'.includes(t.slice(-1) || 'x')) t += '.'
     parts[section].push(t)
   }
   const clean = (/** @type {string[]} */ a) => sentences(cleanInline(a.join(' ')))
@@ -139,17 +143,21 @@ export function parseIndex(text, dir) {
   const titles = new Map()
   /** @type {string[]} */
   const plain = []
-  for (const line of String(text ?? '').split('\n')) {
-    const b = line.match(/^\s*[-*+]\s+(.*)$/)
+  /** @type {Set<string>|null} */
+  let present = null // the folder is listed once, not checked with a syscall per link
+  // Link text and targets cannot contain brackets, so a run of `[` is scanned once, not once per bracket.
+  for (const line of String(text ?? '').replace(/\r\n?/g, '\n').split('\n')) {
+    const b = line.match(/^\s*[-*+]\s+([\s\S]*)/)
     if (!b) continue
-    const links = [...b[1].matchAll(/\[([^\]]+)\]\(([^)\s]+?\.md)\)/g)]
+    const links = [...b[1].matchAll(/\[([^\][]+)\]\(([^()\s[\]]+?\.md)\)/g)]
     if (links.length) {
+      if (!present) { try { present = new Set(readdirSync(dir)) } catch { present = new Set() } }
       for (const [, title, file] of links) {
-        if (!file.includes('/') && existsSync(join(dir, file)) && !titles.has(file)) titles.set(file, title.trim())
+        if (!file.includes('/') && present.has(file) && !titles.has(file)) titles.set(file, title.trim())
       }
       continue
     }
-    if (/\[\[[^\]]+\]\]/.test(b[1])) continue
+    if (/\[\[[^\][]+\]\]/.test(b[1])) continue
     plain.push(b[1])
   }
   return { titles, plain }
@@ -176,17 +184,21 @@ export async function collect(root, config, state, opts = {}) {
   const hashes = {}
   let files = 0
   let unchanged = 0
+  let skipped = 0
   const dirs = [...new Set(repoRoots(root).map((r) => join(claudeDir(), 'projects', claudeProjectKey(r), 'memory')))]
   for (const dir of dirs) {
     if (!isDir(dir)) continue
     const indexFile = join(dir, 'MEMORY.md')
-    const index = readSource(indexFile, state, opts)
+    const read = readSource(indexFile, state, opts)
+    if (read?.tooLarge) skipped++
+    const index = read && !read.tooLarge ? read : null
     const { titles, plain } = index ? parseIndex(index.text, dir) : { titles: new Map(), plain: [] }
     if (index) {
       files++
-      hashes[indexFile] = index.hash
-      if (!index.changed) unchanged++
+      if (!index.changed) { hashes[indexFile] = index.hash; unchanged++ }
+      else if (!takeBudget(state, index.text)) skipped++
       else {
+        hashes[indexFile] = index.hash
         for (const text of plain) {
           if (looksPersonal(text)) continue
           const l = indexLearning(text)
@@ -205,14 +217,17 @@ export async function collect(root, config, state, opts = {}) {
       const file = join(dir, f)
       const src = readSource(file, state, opts)
       if (!src) continue
+      if (src.tooLarge) { skipped++; continue }
       files++
-      hashes[file] = src.hash
-      if (!src.changed) { unchanged++; continue }
+      if (!src.changed) { hashes[file] = src.hash; unchanged++; continue }
       if (cutoff) {
         let mtime = 0
         try { mtime = statSync(file).mtimeMs } catch {}
-        if (mtime && mtime < cutoff) { unchanged++; continue }
+        if (mtime && mtime < cutoff) { hashes[file] = src.hash; unchanged++; continue }
       }
+      // Over this run's parse budget: no hash recorded, so the next run reads it.
+      if (!takeBudget(state, src.text)) { skipped++; continue }
+      hashes[file] = src.hash
       const { data, body } = parseMemory(src.text)
       if (!KEEP_TYPES.has(memoryType(data))) continue
       if (looksPersonal([f, data.name, data.description].filter(Boolean).join(' '))) continue
@@ -221,5 +236,5 @@ export async function collect(root, config, state, opts = {}) {
       candidates.push({ ...l, scope: ['**'], origin: { tool: 'claude-code', source: 'memory', file: displayPath(file) } })
     }
   }
-  return { candidates, hashes, files, unchanged }
+  return { candidates, hashes, files, unchanged, ...skippedNote(skipped) }
 }

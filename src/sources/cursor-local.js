@@ -4,7 +4,7 @@ import { existsSync, readdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { parse } from '../frontmatter.js'
 import { run } from '../util.js'
-import { extractItems, isDir, readSource, sentences, splitLearning, takeSentences, titleInfo } from './common.js'
+import { extractItems, isDir, readSource, sentences, skippedNote, splitLearning, takeBudget, takeSentences, titleInfo } from './common.js'
 
 export const id = 'cursor-local'
 
@@ -67,7 +67,9 @@ export function mdcScope(data) {
  * @param {string} text @param {string} rel @returns {import('./common.js').RawCandidate[]}
  */
 export function mdcToCandidates(text, rel) {
-  const { data, body } = parse(text)
+  // Lone \r and U+2028/2029 become line breaks first: the front matter parser's `\s*(.*)$` backtracks
+  // quadratically on a line that holds one after a run of spaces.
+  const { data, body } = parse(String(text ?? '').replace(/\r\n?|[\u2028\u2029]/g, '\n'))
   const scope = mdcScope(data)
   const origin = { tool: 'cursor', source: 'local-rule', file: rel }
   const items = extractItems(body)
@@ -89,15 +91,18 @@ export async function collect(root, config, state, opts = {}) {
   const hashes = {}
   let files = 0
   let unchanged = 0
+  let skipped = 0
   if (!existsSync(join(root, RULES))) return { candidates, hashes, files, unchanged }
   for (const rel of localRuleFiles(root)) {
     const file = join(root, rel)
     const src = readSource(file, state, opts)
     if (!src) continue
+    if (src.tooLarge) { skipped++; continue }
     files++
+    if (!src.changed) { hashes[file] = src.hash; unchanged++; continue }
+    if (!takeBudget(state, src.text)) { skipped++; continue }
     hashes[file] = src.hash
-    if (!src.changed) { unchanged++; continue }
     candidates.push(...mdcToCandidates(src.text, rel))
   }
-  return { candidates, hashes, files, unchanged }
+  return { candidates, hashes, files, unchanged, ...skippedNote(skipped) }
 }

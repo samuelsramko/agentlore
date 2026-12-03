@@ -1,5 +1,8 @@
 // Shared helpers for capture sources: change detection, markdown-to-learning text, privacy heuristics, repo roots.
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+//
+// Everything here runs in time linear in its input, and inputs are capped (MAX_SOURCE_BYTES per file,
+// MAX_RUN_BYTES parsed per capture run), so a background run after a session stays bounded whatever the files hold.
+import { closeSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { BEGIN, END } from '../compile.js'
 import { claudeDir, tildify } from '../paths.js'
@@ -11,19 +14,60 @@ import { normalize, run, sha1 } from '../util.js'
  * @typedef {{ candidates: RawCandidate[], hashes: Record<string,string>, files?: number, unchanged?: number, skipped?: string }} SourceResult
  * @typedef {{ sourceHashes?: Record<string,string> }} HashState
  * @typedef {{ force?: boolean, auto?: boolean, transcript?: string }} CollectOpts
+ * @typedef {{ text: string, hash: string, changed: boolean, tooLarge?: undefined } | { tooLarge: true }} Source
  */
 
+/** Largest source file read; bigger files are skipped (and counted as skipped). */
+export const MAX_SOURCE_BYTES = 64 * 1024
+/** Most changed source text parsed in one capture run; the rest waits for the next run. */
+export const MAX_RUN_BYTES = 512 * 1024
+
+const TOO_LARGE = /** @type {const} */ ({ tooLarge: true })
+let buffer = Buffer.alloc(0)
+
 /**
- * Reads a source file and tells whether its sha1 differs from the one recorded in state.
- * @param {string} file @param {HashState} state @param {CollectOpts} [opts]
- * @returns {{ text: string, hash: string, changed: boolean } | null} null when the file is missing or unreadable
+ * Reads a source file and tells whether its sha1 differs from the one recorded in state. A file over `maxBytes`
+ * is not read: the result is `{ tooLarge: true }`, with no hash, so it is skipped every run until it shrinks.
+ * @param {string} file @param {HashState} state @param {CollectOpts & { maxBytes?: number }} [opts]
+ * @returns {Source | null} null when the file is missing or unreadable
  */
 export function readSource(file, state, opts = {}) {
-  let text
-  try { text = readFileSync(file, 'utf8') } catch { return null }
+  const max = opts.maxBytes ?? MAX_SOURCE_BYTES
+  let fd
+  try { fd = openSync(file, 'r') } catch { return null }
+  let n = 0
+  try {
+    const st = fstatSync(fd)
+    if (!st.isFile()) return null
+    if (st.size > max) return TOO_LARGE
+    if (buffer.length < max + 1) buffer = Buffer.alloc(max + 1)
+    for (let r; n <= max && (r = readSync(fd, buffer, n, max + 1 - n, null)) > 0;) n += r
+  } catch { return null } finally { closeSync(fd) }
+  if (n > max) return TOO_LARGE // grew while we read it
+  const text = buffer.toString('utf8', 0, n)
   const hash = sha1(text)
   return { text, hash, changed: Boolean(opts.force) || state?.sourceHashes?.[file] !== hash }
 }
+
+/** Bytes parsed so far in each capture run, keyed by the run's state object (capture passes one to every source). */
+const spent = new WeakMap()
+
+/**
+ * Takes `text` from this run's parse budget (MAX_RUN_BYTES). False when the budget is used up: the caller skips
+ * the file without recording its hash, so the next run reads it.
+ * @param {HashState} state @param {string} text
+ */
+export function takeBudget(state, text) {
+  if (!state || typeof state !== 'object') return true
+  const used = spent.get(state) || 0
+  const bytes = Buffer.byteLength(text)
+  if (used + bytes > MAX_RUN_BYTES) return false
+  spent.set(state, used + bytes)
+  return true
+}
+
+/** The `skipped` note for files over the size limit or the run budget. @param {number} n */
+export const skippedNote = (n) => (n ? { skipped: `${n} file${n === 1 ? '' : 's'} over the size limit` } : {})
 
 /** @param {string} p */
 export const isDir = (p) => { try { return statSync(p).isDirectory() } catch { return false } }
@@ -82,16 +126,36 @@ export function mainWorktreeRoot(root) {
 export const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim()
 
 /**
+ * Removes closed HTML comments in one pass (a lazy `<!--[\s\S]*?-->` rescans the rest of the text for every
+ * unclosed `<!--`). An unclosed comment stays, as with the regex.
+ * @param {string} s @param {string} rep
+ */
+export function stripComments(s, rep) {
+  let out = ''
+  let i = 0
+  for (;;) {
+    const a = s.indexOf('<!--', i)
+    if (a === -1) break
+    const b = s.indexOf('-->', a + 4)
+    if (b === -1) break
+    out += s.slice(i, a) + rep
+    i = b + 3
+  }
+  return i ? out + s.slice(i) : s
+}
+
+/**
  * Strips inline markdown that adds nothing to a rule (links, wikilinks, *emphasis*, comments). Keeps code spans,
  * underscores (`__init__.py`, snake_case) and globs (`src/**`, `**\/*.ts`).
+ * Link and wikilink text cannot contain `[`, and bold text cannot contain `**`, so an unclosed `[[`, `[` or `**`
+ * scans only up to the next one instead of to the end of the text.
  * @param {string} s
  */
 export function cleanInline(s) {
-  return oneLine(String(s ?? '')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g, '$1')
-    .replace(/!?\[([^\]]*)\]\([^)\s]*\)/g, '$1')
-    .replace(/(^|[\s("'])\*\*(?=[^\s/*.])(.+?)(?<=[^\s/*])\*\*(?=[\s).,;:!?"']|$)/g, '$1$2')
+  return oneLine(stripComments(String(s ?? ''), ' ')
+    .replace(/\[\[([^\][|]+)(?:\|[^\][]*)?\]\]/g, '$1')
+    .replace(/!?\[([^\][]*)\]\([^)\s[\]]*\)/g, '$1')
+    .replace(/(^|[\s("'])\*\*(?=[^\s/*.])((?:[^*]|\*(?!\*))+?)(?<=[^\s/*])\*\*(?=[\s).,;:!?"']|$)/g, '$1$2')
     .replace(/(^|[\s("'])\*(?=[^\s/*.])([^*]+?)(?<=[^\s/*])\*(?=[\s).,;:!?"']|$)/g, '$1$2'))
 }
 
@@ -103,10 +167,12 @@ export function sentences(text) {
   if (!s) return []
   const out = []
   let start = 0
-  const re = /[.!?]+["')\]]*\s+(?=["'`(\[*_~]?[A-Z0-9])/g
+  // A match starts only at the first of a run of . ! ? so a long run is scanned once, not once per character.
+  const re = /(?<![.!?])[.!?]+["')\]]*\s+(?=["'`(\[*_~]?[A-Z0-9])/g
   let m
   while ((m = re.exec(s))) {
-    if (ABBREV.test(s.slice(start, m.index + 1))) continue
+    // The longest abbreviation is 7 chars; a 13-char window keeps the \b context and stays O(1).
+    if (ABBREV.test(s.slice(Math.max(start, m.index - 12), m.index + 1))) continue
     out.push(s.slice(start, m.index + m[0].trimEnd().length).trim())
     start = m.index + m[0].length
   }
@@ -126,7 +192,12 @@ export function takeSentences(list, max = 3, maxChars = 450) {
   return out.join(' ')
 }
 
-const stripEnd = (/** @type {string} */ s) => s.replace(/[\s.;:,!]+$/, '')
+/** Trims trailing whitespace and . ; : , ! (a loop: `/[\s.;:,!]+$/` rescans every inner run). @param {string} s */
+const stripEnd = (s) => {
+  let i = s.length
+  while (i > 0 && ' \t\n\r.;:,!'.includes(s[i - 1])) i--
+  return s.slice(0, i)
+}
 
 /**
  * Cuts at the best separator outside brackets and quotes before `max` chars, else at a word boundary.
@@ -201,10 +272,17 @@ export function isImperative(s) {
  */
 export function extractItems(md) {
   let text = String(md ?? '').replace(/\r\n/g, '\n').replace(/^﻿/, '')
-  for (let s = text.indexOf(BEGIN), e = text.indexOf(END); s !== -1 && e > s; s = text.indexOf(BEGIN), e = text.indexOf(END)) {
-    text = text.slice(0, s) + text.slice(e + END.length)
+  // Drop every agentlore block in one pass.
+  let kept = ''
+  let at = 0
+  for (;;) {
+    const s = text.indexOf(BEGIN, at)
+    const e = s === -1 ? -1 : text.indexOf(END, s)
+    if (e === -1) break
+    kept += text.slice(at, s)
+    at = e + END.length
   }
-  text = text.replace(/^---\n[\s\S]*?\n---\n/, '').replace(/<!--[\s\S]*?-->/g, '')
+  text = stripComments((kept + text.slice(at)).replace(/^---\n[\s\S]*?\n---\n/, ''), '')
   /** @type {string[]} */
   const items = []
   /** @type {string[]} */
@@ -225,10 +303,10 @@ export function extractItems(md) {
     if (/^\s*(```|~~~)/.test(line)) { fence = !fence; flushPara(); flushItem(); continue }
     if (fence) continue
     if (!line.trim() || /^\s*#{1,6}\s/.test(line) || /^\s*\|/.test(line) || /^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flushPara(); flushItem(); continue }
-    const b = line.match(/^(\s*)(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/)
+    const b = line.match(/^(\s*)(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?([\s\S]*)/)
     if (b) {
       flushPara()
-      if (b[1].length >= 2 && cur !== null) cur += (/[:;]$/.test(cur) ? ' ' : '; ') + b[2]
+      if (b[1].length >= 2 && cur !== null) cur += (cur.endsWith(':') || cur.endsWith(';') ? ' ' : '; ') + b[2]
       else { flushItem(); cur = b[2] }
       continue
     }
