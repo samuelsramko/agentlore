@@ -1,18 +1,23 @@
 // Source "claude-local": <root>/CLAUDE.local.md, plus <claudeDir>/CLAUDE.md when capture.includeUserLevel is true.
 // Bullet items and short paragraphs become candidates; the agentlore block itself is skipped.
+//
+// Off by default (not in the default capture.sources): CLAUDE.local.md is where a developer keeps personal
+// preferences. When a team turns it on, items written in the first person ("before asking me to review") are still
+// skipped: they describe one developer, not the team.
 import { join } from 'node:path'
 import { privacyOptIn } from '../config.js'
 import { claudeDir } from '../paths.js'
-import { displayPath, extractItems, readSource, skippedNote, splitLearning, takeBudget } from './common.js'
+import { displayPath, extractItems, firstPerson, readSource, skippedNote, splitLearning, takeBudget } from './common.js'
 
 export const id = 'claude-local'
 
 /**
- * Candidates from one local instruction file (shared with the codex source).
+ * Candidates from one local instruction file (shared with the codex source), without first-person items.
  * @param {string} text @param {import('./common.js').Origin} origin @returns {import('./common.js').RawCandidate[]}
  */
 export function itemsToCandidates(text, origin) {
-  return extractItems(text).map((t) => ({ ...splitLearning(t), scope: ['**'], origin })).filter((c) => c.title)
+  return extractItems(text).filter((t) => !firstPerson(t))
+    .map((t) => ({ ...splitLearning(t), scope: ['**'], origin })).filter((c) => c.title)
 }
 
 /**

@@ -26,7 +26,7 @@ const BACKGROUND_WAIT_MS = 20_000
 const BEGIN = '<!-- agentlore:begin -->'
 const END = '<!-- agentlore:end -->'
 
-// Synthetic inputs. The email must be scrubbed; the `type: user` memory must never leave the machine.
+// Synthetic inputs. The memory with an email and the `type: user` memory must never leave the machine.
 const ORIGINAL_CLAUDE_MD = '# Example app\n\nRun `npm test` before pushing.\n'
 const ORIGINAL_SETTINGS = { permissions: { allow: ['Bash(npm test)'] } }
 const RULE_MARKER = /down step/i
@@ -285,7 +285,16 @@ const steps = [
         'modified: 2026-12-02T10:00:00Z',
         '---',
         'Every migration in db/migrations must have a down step that reverses it.',
-        `CI runs down then up on a copy of the schema. Ask ${PERSONAL_EMAIL} before changing the runner.`,
+        'CI runs down then up on a copy of the schema.',
+        '',
+      ].join('\n'))
+      // A learning that holds an email never leaves the machine: capture drops it whole.
+      write(join(memoryDir, 'feedback_runner.md'), [
+        '---',
+        'name: Ask before changing the migration runner',
+        'type: feedback',
+        '---',
+        `Ask ${PERSONAL_EMAIL} before changing the migration runner.`,
         '',
       ].join('\n'))
       write(join(memoryDir, 'user_profile.md'), [
@@ -302,7 +311,7 @@ const steps = [
         '- [Prefers short answers](user_profile.md) - how this developer likes to work',
         '',
       ].join('\n'))
-      return 'a feedback memory, a user memory and the MEMORY.md index'
+      return 'two feedback memories (one with an email), a user memory and the MEMORY.md index'
     },
   },
   {
@@ -313,6 +322,8 @@ const steps = [
       check(items.length > 0, 'capture wrote nothing to $AGENTLORE_HOME/state/*/inbox/', r)
       check(items.some((c) => RULE_MARKER.test(c.text)), 'no inbox candidate holds the feedback memory ("down step")', r)
       check(!items.some((c) => c.text.includes(PERSONAL_EMAIL)), 'an inbox candidate still contains the email address: scrubbing did not run', r)
+      check(!items.some((c) => /migration runner|\[email\]/i.test(c.text)), 'the learning that held an email reached the inbox', r)
+      check(r.stdout.includes('1 skipped: contained a secret'), 'capture did not report the learning it dropped for holding an email', r)
       check(!items.some((c) => USER_MEMORY_TEXT.test(c.text)), 'the "type: user" memory (or its MEMORY.md line) reached the inbox', r)
       for (const dir of stateDirs()) expectPrivate(dir, 'the state directory')
       for (const c of items) expectPrivate(c.file, 'an inbox file')

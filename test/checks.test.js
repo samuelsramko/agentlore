@@ -12,7 +12,8 @@ process.env.CLAUDE_CONFIG_DIR = join(sandbox, 'claude')
 const { parse, stringify } = await import('../src/frontmatter.js')
 const { checkSchema, isIsoDate } = await import('../src/checks/schema.js')
 const { checkBudget } = await import('../src/checks/budget.js')
-const { checkSecrets, secretLines } = await import('../src/checks/secrets.js')
+const { checkPlaceholders, checkSecrets, placeholderLines, secretLines } = await import('../src/checks/secrets.js')
+const { runChecks } = await import('../src/checks/index.js')
 const { checkInjection, scanInjection, isNegated, lineIndex } = await import('../src/checks/injection.js')
 const { checkConflicts, contradiction, sentences, statements } = await import('../src/checks/conflict.js')
 const { checkDuplicates, duplicates } = await import('../src/checks/duplicate.js')
@@ -123,6 +124,29 @@ test('secrets: placeholders, env references and long identifiers are not secrets
   ].join('\n')
   assert.deepEqual(secretLines(text), [])
   assert.deepEqual(secretLines('password: "hunter2hunter2"\nmail me at dev@example.com'), [1, 2])
+})
+
+// ---------- redacted ----------
+
+test('redacted: a literal [redacted] or [email] warns with the line; code spans do not', () => {
+  const r = rule('staging-key', 'Staging key', 'For integration tests use the key [redacted] and mail [email] if it fails.')
+  const [f] = checkPlaceholders([r])
+  assert.equal(f.id, 'redacted')
+  assert.equal(f.severity, 'warning')
+  assert.equal(f.file, '.agentlore/rules/staging-key.md')
+  assert.match(f.message, /^\[redacted\] or \[email\] at line \d+: a secret or an address was cut out/)
+  assert.deepEqual(placeholderLines('The scrubber writes `[redacted]` in its place.\nok\n[email] me\n'), [3])
+  assert.deepEqual(checkPlaceholders([rule('docs', 'Scrubbing', 'Keys become `[redacted]` before capture.')]), [])
+  const d = doc('.agentlore/decisions/0001-x.md', { id: '0001', title: 'X', status: 'proposed' }, '## Decision\nUse [redacted].\n')
+  assert.equal(checkPlaceholders([d]).length, 1)
+})
+
+test('lint runs the redacted check: a warning, not an error', () => {
+  const root = realpathSync(mkdtempSync(join(sandbox, 'lint-')))
+  mkdirSync(join(root, '.agentlore', 'rules'), { recursive: true })
+  writeFileSync(join(root, '.agentlore', 'rules', 'my-token.md'), '---\nid: my-token\ntitle: Registry token\nstatus: approved\n---\nMy token is [redacted] for the registry.\n')
+  const { findings } = runChecks(root, { budget: { maxLines: 200 } })
+  assert.deepEqual(findings.map((x) => [x.id, x.severity]), [['redacted', 'warning']])
 })
 
 // ---------- injection ----------
@@ -483,6 +507,25 @@ test('duplicate: similarity >= 0.8 warns on the rule prune would drop (lower see
   assert.equal(f.severity, 'warning')
   assert.equal(f.file, '.agentlore/rules/use-pnpm.md')
   assert.match(f.message, /near-duplicate of \.agentlore\/rules\/use-pnpm-2\.md \(similarity 0\.\d\d\)/)
+})
+
+test('duplicate: a near-identical title with the same scope is a duplicate, however the body is worded', () => {
+  const a = rule('migrations-need-a-down-step', 'Migrations need a down step', 'Every migration must include a down step.', { seen: 2 })
+  const b = rule('migrations-need-a-down-step-2', 'Migrations need a down step', 'Every migration in db/migrations must have a down step that reverses it. CI runs down then up on a copy of the schema.')
+  const d = duplicates([a, b], ON)
+  assert.deepEqual(d.map((x) => [x.drop.id, x.keep.id, x.reason]), [['migrations-need-a-down-step-2', 'migrations-need-a-down-step', 'title']])
+  assert.ok(d[0].score < 0.8)
+  assert.match(checkDuplicates([a, b], ON)[0].message, /near-duplicate of \.agentlore\/rules\/migrations-need-a-down-step\.md \(near-identical title, similarity 0\.\d\d\)/)
+  // another scope, a negated title or a swapped word is not a duplicate
+  const api = rule('zod-api', 'Validate request bodies with zod', 'Reuse the shared schemas from lib/schemas.', { scope: ['src/api/**'] })
+  const web = rule('zod-web', 'Validate request bodies with zod', 'Forms keep their schema next to the component.', { scope: ['src/web/**'] })
+  const never = rule('no-down', 'Never write a down step for data migrations', 'They cannot be reversed.')
+  const plain = rule('down', 'Write a down step for data migrations', 'Test it locally.')
+  assert.deepEqual(duplicates([api, web, never, plain], ON), [])
+  // the same scope listed in another order is the same scope
+  const web2 = rule('zod-web-2', 'Validate request bodies with zod', 'Use the shared form schemas.', { scope: ['src/web/**', 'src/app/**'] })
+  const web3 = rule('zod-web-3', 'Validate every request body with zod', 'Reuse them.', { scope: ['src/app/**', 'src/web/**'] })
+  assert.equal(duplicates([web2, web3], ON).length, 1)
 })
 
 test('duplicate: approved beats proposed, expired rules are left to the expired check', () => {

@@ -11,13 +11,15 @@ import { loadConfig } from '../src/config.js'
 import { listCandidates, loadState } from '../src/inbox.js'
 import { claudeMemoryDir, claudeProjectKey, stateDir } from '../src/paths.js'
 import { similarity } from '../src/util.js'
-import { capture, classify, redactedShare, run as runCapture } from '../src/commands/capture.js'
+import { capture, classify, run as runCapture, summaryLines } from '../src/commands/capture.js'
 import * as claudeMemory from '../src/sources/claude-memory.js'
 import * as claudeLocal from '../src/sources/claude-local.js'
 import * as codex from '../src/sources/codex.js'
 import * as cursorLocal from '../src/sources/cursor-local.js'
 import * as transcript from '../src/sources/transcript.js'
-import { cleanInline, extractItems, jaccard, looksPersonal, repoRoots, splitLearning, titleInfo, wordSet } from '../src/sources/common.js'
+import {
+  capitalize, cleanInline, extractItems, firstPerson, jaccard, looksPersonal, repoRoots, splitLearning, takeSentences, titleInfo, wordSet,
+} from '../src/sources/common.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const BIN = join(HERE, '..', 'bin', 'agentlore.js')
@@ -135,6 +137,50 @@ test('titles, sentences and items', () => {
   ])
 })
 
+test('extractItems drops the agentlore block the way compile finds it', () => {
+  const items = extractItems([
+    '- Keep this rule about the build cache.',
+    '```md',
+    '<!-- agentlore:begin -->',
+    '- Quoted in a fence, so it stays as documentation.',
+    '<!-- agentlore:end -->',
+    '```',
+    'Prose that mentions <!-- agentlore:begin --> inline is not a boundary either.',
+    '<!-- agentlore:begin -->',
+    '- Generated team rule, never captured.',
+    '<!-- agentlore:end -->',
+    '- Keep this rule after the block too.',
+  ].join('\n'))
+  assert.deepEqual(items, [
+    'Keep this rule about the build cache.',
+    'Prose that mentions inline is not a boundary either.',
+    'Keep this rule after the block too.',
+  ])
+})
+
+test('sentence starts are capitalized when sentences are joined; paths and code are left alone', () => {
+  assert.equal(capitalize('when writing a migration, check it'), 'When writing a migration, check it')
+  for (const s of ['db/migrations hold every change', 'e.g. this', 'npm_config_x is set', '`pnpm` only', 'Already upper']) {
+    assert.equal(capitalize(s), s)
+  }
+  assert.equal(takeSentences(['Every migration needs a down step.', 'when reviewing one, run it twice.']),
+    'Every migration needs a down step. When reviewing one, run it twice.')
+  const { main, how } = claudeMemory.memoryBody('every migration needs a down step.\n\n**How to apply:** when writing or reviewing a migration, check the down step.\n')
+  assert.deepEqual(main, ['Every migration needs a down step.'])
+  assert.deepEqual(how, ['When writing or reviewing a migration, check the down step.'])
+  const l = claudeMemory.memoryToLearning({ name: 'Migrations need a down step' }, '- use a transaction\n- keep it reversible\n')
+  assert.equal(l.body, 'Use a transaction. Keep it reversible.')
+})
+
+test('first-person text is recognized; identifiers that look like I, me or my are not', () => {
+  for (const s of ['Run `pnpm lint --fix` before asking me to review.', 'I prefer tabs.', "I'm on macOS, so use gsed.", 'My editor wraps at 100.', 'Ping me.']) {
+    assert.ok(firstPerson(s), s)
+  }
+  for (const s of ['Use async I/O for file reads.', 'Call the /me endpoint.', 'Deploy my-app with make.', 'Use mysql 8.', 'Edit `me` in the README.', 'CI runs on push.']) {
+    assert.ok(!firstPerson(s), s)
+  }
+})
+
 test('privacy heuristics and helpers', () => {
   assert.ok(looksPersonal('Job search status: recruiter call'))
   assert.ok(looksPersonal('Ping Robin before touching billing'))
@@ -144,7 +190,6 @@ test('privacy heuristics and helpers', () => {
   assert.equal(classify('We decided to keep one Postgres per service.'), 'decision')
   assert.equal(classify('All payments must go through the ledger service.'), 'decision')
   assert.equal(classify('Use pnpm, not npm.'), 'rule')
-  assert.equal(redactedShare('key [redacted] and [email]'), 0.5)
   for (const [a, b] of [['Always use pnpm for installs', 'Use pnpm for all installs always'], ['Use pnpm', 'Deploy on Fridays']]) {
     assert.equal(jaccard(wordSet(a), wordSet(b)), similarity(a, b))
   }
@@ -197,42 +242,46 @@ test('claude-memory: a linked git worktree also reads the main repository memory
 
 // ------------------------------------------------------------------------------------------------ capture command
 
-test('capture: scrubs a key and an email, drops mostly-redacted and personal candidates, writes the inbox', async () => {
+test('capture: drops every candidate that held a secret or an email, and personal ones; home paths alone are fine', async () => {
   const root = repo({ git: true })
   memory(root, 'vault.md', { name: 'staging-key', description: 'Take the staging API key from the vault, not from chat', type: 'feedback' },
     `Take the staging key from the vault instead of the one pasted in chat earlier (${FAKE_KEY}), and send access requests to dev@example.com so the platform team can rotate it.\n`)
   memory(root, 'leak.md', { name: 'leak', description: `Key ${FAKE_KEY_2}`, type: 'feedback' }, `${FAKE_KEY_2} dev@example.com\n`)
+  memory(root, 'mail.md', { name: 'Mail the platform team before rotating keys', type: 'feedback' }, 'Write to platform@example.com first.\n')
+  memory(root, 'pasted.md', { name: 'Staging key for integration tests', type: 'feedback' }, 'Use the key [redacted] for the integration tests.\n')
   memory(root, 'people.md', { name: 'reviews', description: 'Code review etiquette', type: 'feedback' }, 'Maria asked for smaller pull requests.\n')
+  memory(root, 'seed.md', { name: 'Seed the database after a reset', type: 'feedback' }, 'Run /Users/dev/work/app/scripts/seed.sh after resetting the local database.\n')
   const r = await capture(root, cfg(root))
   assert.equal(r.captured, 1)
-  assert.equal(r.dropped.redacted, 1)
+  assert.equal(r.dropped.redacted, 4)
   assert.equal(r.dropped.personal, 1)
+  assert.deepEqual(summaryLines(r), ['captured 1 new learning', '  Seed the database after a reset', '4 skipped: contained a secret'])
   const inbox = listCandidates(root)
   assert.equal(inbox.length, 1)
   const c = inbox[0]
-  assert.equal(c.title, 'Take the staging API key from the vault, not from chat')
-  assert.match(c.body, /\[redacted\]/)
-  assert.match(c.body, /\[email\]/)
-  assert.ok(c.redactions >= 2)
+  assert.equal(c.title, 'Seed the database after a reset')
+  assert.equal(c.body, 'Run ~/work/app/scripts/seed.sh after resetting the local database.')
+  assert.equal(c.redactions, 0)
   assert.equal(c.author, 'Test Dev')
   assert.equal(c.kind, 'rule')
   assert.deepEqual(c.scope, ['**'])
   assert.match(c.fingerprint, /^[0-9a-f]{40}$/)
   const file = join(stateDir(root), 'inbox', `${c.fingerprint}.json`)
-  const raw = readFileSync(file, 'utf8')
-  assert.ok(!raw.includes(FAKE_KEY) && !raw.includes(FAKE_KEY_2) && !raw.includes('dev@example.com'))
   assert.equal(statSync(file).mode & 0o777, 0o600)
+  const all = listCandidates(root).map((x) => JSON.stringify(x)).join('\n')
+  for (const s of [FAKE_KEY, FAKE_KEY_2, 'example.com', '[redacted]', '[email]', 'vault']) assert.ok(!all.includes(s), `${s} reached the inbox`)
 })
 
 test('capture: dedupes against team rules (fingerprint and similarity), decisions and the inbox; classifies decisions', async () => {
-  const root = repo()
+  const root = repo({ git: true })
   memoryFixture(root)
   write(join(root, '.agentlore', 'rules', 'use-pnpm.md'),
-    '---\nid: use-pnpm\ntitle: Use pnpm for every install, never npm\nstatus: approved\nscope: ["**"]\n---\nUse pnpm for every install and script. The lockfile is pnpm-lock.yaml.\n')
+    '---\nid: use-pnpm\ntitle: Use pnpm for every install, never npm\nstatus: approved\nscope: ["**"]\nauthors: [Test Dev]\n---\nUse pnpm for every install and script. The lockfile is pnpm-lock.yaml.\n')
   write(join(root, '.agentlore', 'rules', 'migrations.md'),
-    '---\nid: migrations\ntitle: Keep database migrations idempotent\nstatus: approved\n---\nRerunning any migration must be a no-op.\n')
+    '---\nid: migrations\ntitle: Keep database migrations idempotent\nstatus: approved\nauthors: [Test Dev]\n---\nRerunning any migration must be a no-op.\n')
   const r = await capture(root, cfg(root))
   assert.equal(r.duplicates, 2)
+  assert.deepEqual(r.duplicateOf, { team: 2, inbox: 0, batch: 0 })
   assert.equal(r.captured, 4)
   const titles = listCandidates(root).map((c) => c.title)
   assert.ok(!titles.includes('Use pnpm for every install, never npm'))
@@ -243,6 +292,60 @@ test('capture: dedupes against team rules (fingerprint and similarity), decision
   const again = await capture(root, cfg(root), { force: true })
   assert.equal(again.captured, 0)
   assert.equal(again.duplicates, 6)
+  assert.deepEqual(again.duplicateOf, { team: 2, inbox: 4, batch: 0 })
+  assert.deepEqual(summaryLines(again), ['captured 0 new learnings (2 already in team context, 4 already in your inbox)'])
+})
+
+test('capture: a near-identical title is the same rule, whatever the body says; a rule without you confirms', async () => {
+  const root = repo({ git: true })
+  const rule = (id, title, authors, body) => write(join(root, '.agentlore', 'rules', `${id}.md`),
+    `---\nid: ${id}\ntitle: ${title}\nstatus: approved\nseen: 1\nauthors: [${authors}]\n---\n${body}\n`)
+  rule('migrations-need-a-down-step', 'Migrations need a down step', 'Test Dev', 'Every migration must include a down step.')
+  rule('use-the-ledger-for-balances', 'Use the ledger for balances', 'Someone Else', 'Balance writes call ledger.post().')
+  // paraphrased body (Jaccard well under 0.8), same title: already in team context
+  memory(root, 'down.md', { name: 'Migrations need a down step', type: 'feedback' },
+    'Every migration in db/migrations must have a down step that reverses it. CI runs down then up on a copy of the schema.\n')
+  // one more word in the title: still the same rule
+  memory(root, 'down2.md', { name: 'Every migration needs a down step', type: 'feedback' }, 'Write the down step first.\n')
+  // the same as a rule another developer's agent learned: kept, so promote adds this author and raises seen
+  memory(root, 'ledger.md', { name: 'Use the ledger for all balances', type: 'feedback' }, 'Never update a balance with SQL.\n')
+  // negated or reordered titles are different rules
+  memory(root, 'never.md', { name: 'Never use the ledger for balances', type: 'feedback' }, 'Balances live in the accounts table now.\n')
+  const r = await capture(root, cfg(root))
+  assert.deepEqual(r.duplicateOf, { team: 2, inbox: 0, batch: 0 })
+  assert.deepEqual(r.items.map((i) => [i.title, i.confirms]), [
+    ['Use the ledger for all balances', 'use-the-ledger-for-balances'],
+    ['Never use the ledger for balances', undefined],
+  ])
+  assert.deepEqual(summaryLines(r), [
+    'captured 2 new learnings (2 already in team context)',
+    '  Use the ledger for all balances (confirms use-the-ledger-for-balances)',
+    '  Never use the ledger for balances',
+  ])
+})
+
+test('capture: duplicates within one run are "duplicates", not "already in team context"; at most 5 titles are listed', async () => {
+  const root = repo({ git: true })
+  for (let i = 0; i < 3; i++) {
+    memory(root, `retry-${i}.md`, { name: 'Retry flaky network calls with backoff', type: 'feedback' }, `Wrap call site number ${i} in the retry helper.\n`)
+  }
+  const distinct = [
+    ['Name log fields in snake case', 'Structured logs use snake_case keys.'],
+    ['Tag every metric with the service', 'Dashboards group by the service tag.'],
+    ['Sample traces at ten percent in production', 'Full sampling overloads the collector.'],
+    ['Page only on symptoms', 'Alerts on causes go to the ticket queue.'],
+    ['Keep dashboards in the repo', 'Export them as JSON under ops/dashboards.'],
+    ['Link a runbook from every alert', 'The runbook says how to mitigate first.'],
+    ['Give each queue a dead letter queue', 'Poison messages must not block the consumer.'],
+  ]
+  distinct.forEach(([name, body], i) => memory(root, `d${i}.md`, { name, type: 'feedback' }, `${body}\n`))
+  const r = await capture(root, cfg(root))
+  assert.equal(r.captured, 8)
+  assert.deepEqual(r.duplicateOf, { team: 0, inbox: 0, batch: 2 })
+  const lines = summaryLines(r)
+  assert.equal(lines[0], 'captured 8 new learnings (2 duplicates)')
+  assert.equal(lines.length, 7)
+  assert.equal(lines[6], '  ... and 3 more')
 })
 
 test('capture: unchanged source files are skipped the second time; a changed file is read again', async () => {
@@ -278,6 +381,23 @@ test('capture: --source limits the run, and a source error does not stop the oth
 })
 
 // ------------------------------------------------------------------------------------------------ claude-local, codex
+
+test('claude-local: off by default; when on, first-person preference lines are skipped', async () => {
+  const root = repo()
+  write(join(root, 'CLAUDE.local.md'), [
+    '- Run the API on port 4000 locally, never 3000.',
+    '- Run `pnpm lint --fix` before asking me to review.',
+    '- I like short commit messages with a scope prefix.',
+    '- My editor reformats on save, so keep diffs minimal.',
+    '',
+  ].join('\n'))
+  assert.ok(!loadConfig(root).capture.sources.includes('claude-local'))
+  const off = await capture(root, loadConfig(root))
+  assert.equal(off.sources['claude-local'], undefined)
+  assert.equal(off.captured, 0)
+  const on = await capture(root, cfg(root, { sources: ['claude-local'] }))
+  assert.deepEqual(on.items.map((i) => i.title), ['Run the API on port 4000 locally, never 3000'])
+})
 
 test('claude-local: CLAUDE.local.md always; user-level CLAUDE.md only with includeUserLevel', async () => {
   const root = repo()
@@ -341,6 +461,19 @@ test('codex: reads only Task Group blocks whose cwd is this repo, from memories/
   assert.equal(none.candidates.length, 0)
 })
 
+test('codex: ~/.codex/AGENTS.md only with includeUserLevel in the team config AND this developer\'s opt-in', async () => {
+  const root = repo()
+  write(join(process.env.CODEX_HOME, 'AGENTS.md'), '- Prefer table-driven tests for parsers.\n- Ask me before adding a dependency.\n')
+  const titles = async (over) => (await codex.collect(root, cfg(root, over), { sourceHashes: {} })).candidates.map((c) => c.title)
+  assert.deepEqual(await titles({}), [])
+  assert.deepEqual(await titles({ includeUserLevel: true }), [], 'the shared config alone is not enough')
+  process.env.AGENTLORE_INCLUDE_USER_LEVEL = '1'
+  try {
+    assert.deepEqual(await titles({ includeUserLevel: true }), ['Prefer table-driven tests for parsers'])
+    assert.deepEqual(await titles({}), [], 'the opt-in alone is not enough either')
+  } finally { delete process.env.AGENTLORE_INCLUDE_USER_LEVEL }
+})
+
 test('codex: a missing Codex home is skipped quietly', async () => {
   const saved = process.env.CODEX_HOME
   process.env.CODEX_HOME = join(TMP, 'no-codex-here')
@@ -369,12 +502,21 @@ test('cursor-local: only untracked, ignored or modified rule files, never agentl
   assert.deepEqual(cursorLocal.localRuleFiles(root), ['.cursor/rules/api.mdc', '.cursor/rules/changed.mdc', '.cursor/rules/private-notes.mdc'])
   const r = await cursorLocal.collect(root, cfg(root), { sourceHashes: {} })
   const titles = r.candidates.map((c) => c.title)
-  assert.ok(titles.includes('API rules'))
+  // the title is the rule's first sentence, never the `description` label ("API rules")
+  assert.ok(titles.includes('Validate every request body with the shared zod schemas'))
+  assert.ok(!titles.includes('API rules'))
   assert.ok(titles.includes('Wrap every handler in the error boundary helper'))
   assert.ok(titles.includes('Run the seed script after resetting the local database'))
   assert.ok(!titles.some((t) => /Committed|Generated/.test(t)))
-  assert.deepEqual(r.candidates.find((c) => c.title === 'API rules')?.scope, ['src/api/**', 'test/api/**'])
+  assert.deepEqual(r.candidates.find((c) => c.title.startsWith('Validate every request'))?.scope, ['src/api/**', 'test/api/**'])
   assert.equal(r.candidates[0].origin.tool, 'cursor')
+})
+
+test('cursor-local: a one-word description never becomes the title', () => {
+  const [c] = cursorLocal.mdcToCandidates('---\ndescription: payments\nglobs: src/payments/**\n---\nStore amounts as integers in minor units. Never use floats for money.\n', '.cursor/rules/payments.mdc')
+  assert.deepEqual({ title: c.title, body: c.body, scope: c.scope }, {
+    title: 'Store amounts as integers in minor units', body: 'Never use floats for money.', scope: ['src/payments/**'],
+  })
 })
 
 // ------------------------------------------------------------------------------------------------ transcript
@@ -481,7 +623,7 @@ function cli(args) {
   return spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env: { ...process.env, ...ENV } })
 }
 
-test('CLI: prints one line, --json is structured, --auto prints nothing and exits 0', async () => {
+test('CLI: prints the count and the titles, --json is structured, --auto prints nothing and exits 0', async () => {
   const root = repo({ git: true })
   memoryFixture(root)
   const auto = cli(['capture', '--auto', '--cwd', root])
@@ -491,7 +633,7 @@ test('CLI: prints one line, --json is structured, --auto prints nothing and exit
   memory(root, 'cache.md', { name: 'cache', description: 'Bust the CDN cache after changing static assets', type: 'project' }, 'Run make purge after a deploy that changes static assets.\n')
   const plain = cli(['capture', '--cwd', root])
   assert.equal(plain.status, 0)
-  assert.equal(plain.stdout, 'captured 1 new learning (0 already in team context)\n')
+  assert.equal(plain.stdout, 'captured 1 new learning\n  Bust the CDN cache after changing static assets\n')
   const json = cli(['capture', '--json', '--cwd', root])
   const out = JSON.parse(json.stdout)
   assert.equal(out.captured, 0)

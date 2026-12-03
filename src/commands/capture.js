@@ -3,9 +3,9 @@
 // Silent and never throws with --auto (it runs in the background after every Claude Code session).
 import { userInfo } from 'node:os'
 import { listCandidates, addCandidate, loadState, saveState } from '../inbox.js'
-import { decisionSummary, loadDecisions, loadRules } from '../model.js'
+import { asList, decisionSummary, loadDecisions, loadRules } from '../model.js'
 import { scrub } from '../scrub.js'
-import { fingerprint, nowIso, run as exec } from '../util.js'
+import { SIMILAR, closeTitleKeys, fingerprint, nowIso, run as exec, titleKey } from '../util.js'
 import { jaccard, looksPersonal, oneLine, wordSet } from '../sources/common.js'
 import * as claudeMemory from '../sources/claude-memory.js'
 import * as claudeLocal from '../sources/claude-local.js'
@@ -23,9 +23,11 @@ export const SOURCES = {
 }
 
 export const MAX_CHARS = 600
-export const MAX_REDACTED_SHARE = 0.3
-export const SIMILAR = 0.8
+/** How many captured titles the command prints. */
+export const MAX_LISTED = 5
 const MAX_TRANSCRIPT_HASHES = 100
+/** The scrubber's placeholders. A candidate holding one was about a secret or an address, whoever replaced it. */
+const SCRUBBED = /\[(?:redacted|email)\]/
 
 const DECISION = [
   /\b(?:we|the team|team)\s+(?:have\s+|had\s+)?(?:decided|chose|chosen|agreed|settled on|went with|opted|standardi[sz]ed on)\b/i,
@@ -39,13 +41,6 @@ const DECISION = [
 /** `decision` when the text reads like an architectural choice, else `rule`. @param {string} text @returns {'rule'|'decision'} */
 export const classify = (text) => (DECISION.some((re) => re.test(text)) ? 'decision' : 'rule')
 
-/** Share of words that the scrubber replaced. @param {string} text */
-export function redactedShare(text) {
-  const words = String(text ?? '').split(/\s+/).filter(Boolean)
-  if (!words.length) return 0
-  return words.filter((w) => /\[(?:redacted|email)\]/.test(w)).length / words.length
-}
-
 /** git user.name, else the OS user name. @param {string} root */
 export function gitAuthor(root) {
   const name = exec('git', ['config', 'user.name'], { cwd: root, timeout: 5000 }).stdout.trim()
@@ -54,42 +49,71 @@ export function gitAuthor(root) {
 }
 
 /**
- * Everything a new candidate is compared with: team rules and decisions, the inbox, and already promoted items.
- * @param {string} root @param {{ promoted?: string[] }} state
+ * @typedef {'team'|'inbox'|'batch'} Where
+ * @typedef {{ fp: string, words: Set<string>, title: ReturnType<typeof titleKey>, where: Where, id?: string, authors?: string[] }} Known
  */
-function knownLearnings(root, state) {
-  const fps = new Set(state.promoted || [])
-  /** @type {Set<string>[]} */
-  const sets = []
-  const add = (/** @type {string} */ fp, /** @type {string} */ text) => { fps.add(fp); sets.push(wordSet(text)) }
+
+/**
+ * Everything a new candidate is compared with: team rules and decisions, the inbox, already promoted items, and the
+ * candidates added earlier in this run. A candidate is the same learning as one of them when it has the same
+ * fingerprint, a word-set similarity of at least SIMILAR on title + body, or a near-identical title (closeTitleKeys).
+ *
+ * A team rule or decision that does not list `author` yet is not a reason to drop the candidate: promote adds the
+ * author and raises the rule's `seen` ("a second developer's agent learned it too"). Such a match is returned as
+ * `confirms`, and the candidate is kept.
+ * @param {string} root @param {{ promoted?: string[] }} state @param {string} author
+ */
+function knownLearnings(root, state, author) {
+  const promoted = new Set(state.promoted || [])
+  /** @type {Known[]} */
+  const known = []
+  /** @param {Where} where @param {string} fp @param {string} title @param {string} body @param {Partial<Known>} [extra] */
+  const add = (where, fp, title, body, extra = {}) => known.push({ fp, words: wordSet(`${title} ${body}`), title: titleKey(title), where, ...extra })
   try {
-    for (const r of loadRules(root)) { const t = String(r.data.title ?? r.id); add(fingerprint(t, r.body), `${t} ${r.body}`) }
+    for (const r of loadRules(root)) {
+      const t = String(r.data.title ?? r.id)
+      add('team', fingerprint(t, r.body), t, r.body, { id: r.id, authors: asList(r.data.authors) })
+    }
   } catch {}
   try {
     for (const d of loadDecisions(root)) {
       const t = String(d.data.title ?? '')
-      add(fingerprint(t, d.body), `${t} ${d.body}`)
+      const extra = { id: String(d.data.id ?? d.id), authors: asList(d.data.authors) }
+      add('team', fingerprint(t, d.body), t, d.body, extra)
       const s = decisionSummary(d)
-      add(fingerprint(t, s), `${t} ${s}`)
+      add('team', fingerprint(t, s), t, s, extra)
     }
   } catch {}
-  for (const c of listCandidates(root)) add(c.fingerprint, `${c.title} ${c.body}`)
+  for (const c of listCandidates(root)) add('inbox', c.fingerprint, String(c.title ?? ''), String(c.body ?? ''))
   return {
-    add,
-    /** @param {string} fp @param {string} text */
-    has(fp, text) {
-      if (fps.has(fp)) return true
-      const w = wordSet(text)
-      return sets.some((s) => jaccard(w, s) >= SIMILAR)
+    /** @param {string} fp @param {string} title @param {string} body */
+    add: (fp, title, body) => add('batch', fp, title, body),
+    /**
+     * Where the learning is known already ('' when it is new), and the team item it confirms, if any.
+     * @param {string} fp @param {string} title @param {string} body @returns {{ where: Where | '', confirms?: string }}
+     */
+    find(fp, title, body) {
+      if (promoted.has(fp)) return { where: 'team' }
+      const words = wordSet(`${title} ${body}`)
+      const tk = titleKey(title)
+      /** @type {string|undefined} */
+      let confirms
+      for (const k of known) {
+        if (k.fp !== fp && jaccard(words, k.words) < SIMILAR && !closeTitleKeys(tk, k.title)) continue
+        if (k.where === 'team' && !k.authors?.includes(author)) { confirms ??= k.id; continue }
+        return { where: k.where }
+      }
+      return { where: '', confirms }
     },
   }
 }
 
 /**
  * @typedef {{ auto?: boolean, source?: string, transcript?: string, force?: boolean }} CaptureOpts
- * @typedef {{ captured: number, duplicates: number, dropped: { empty: number, tooLong: number, redacted: number, personal: number },
+ * @typedef {{ captured: number, duplicates: number, duplicateOf: Record<Where, number>,
+ *   dropped: { empty: number, tooLong: number, redacted: number, personal: number },
  *   sources: Record<string, { candidates: number, files: number, unchanged: number, skipped?: string, error?: string }>,
- *   items: Array<{ fingerprint: string, kind: string, title: string, tool: string, source: string }> }} CaptureResult
+ *   items: Array<{ fingerprint: string, kind: string, title: string, tool: string, source: string, confirms?: string }> }} CaptureResult
  */
 
 /** Source ids to run. @param {any} config @param {CaptureOpts} opts @returns {string[]} */
@@ -113,7 +137,10 @@ function pruneHashes(hashes) {
  */
 export async function capture(root, config, opts = {}) {
   /** @type {CaptureResult} */
-  const result = { captured: 0, duplicates: 0, dropped: { empty: 0, tooLong: 0, redacted: 0, personal: 0 }, sources: {}, items: [] }
+  const result = {
+    captured: 0, duplicates: 0, duplicateOf: { team: 0, inbox: 0, batch: 0 },
+    dropped: { empty: 0, tooLong: 0, redacted: 0, personal: 0 }, sources: {}, items: [],
+  }
   if (!root || (opts.auto && process.env.AGENTLORE_NESTED)) return result
   const state = loadState(root)
   /** @type {Array<import('../sources/common.js').RawCandidate>} */
@@ -132,8 +159,10 @@ export async function capture(root, config, opts = {}) {
   }
 
   if (raw.length) {
-    const known = knownLearnings(root, state)
     const author = gitAuthor(root)
+    const known = knownLearnings(root, state, author)
+    /** @param {Where} where */
+    const duplicate = (where) => { result.duplicates++; result.duplicateOf[where]++ }
     for (const c of raw) {
       if (looksPersonal(`${c.title} ${c.body}`)) { result.dropped.personal++; continue }
       const t = scrub(oneLine(c.title))
@@ -141,11 +170,15 @@ export async function capture(root, config, opts = {}) {
       const title = t.text.trim()
       const body = b.text.trim()
       const all = `${title} ${body}`.trim()
-      if (!title || !/[\p{L}\p{N}]/u.test(all.replace(/\[(?:redacted|email)\]/g, ''))) { result.dropped.empty++; continue }
       if (all.length > MAX_CHARS) { result.dropped.tooLong++; continue }
-      if (redactedShare(all) > MAX_REDACTED_SHARE) { result.dropped.redacted++; continue }
+      // The scrubber hit a secret or an email (home paths become ~ and do not count). A placeholder in a team rule
+      // still tells the team that a key or an address was there, and the rule rarely reads well without it, so the
+      // whole candidate stays on this machine. A placeholder already in the source text counts the same way.
+      if (t.redactions + b.redactions > 0 || SCRUBBED.test(all)) { result.dropped.redacted++; continue }
+      if (!title || !/[\p{L}\p{N}]/u.test(all)) { result.dropped.empty++; continue }
       const fp = fingerprint(title, body)
-      if (known.has(fp, all)) { result.duplicates++; continue }
+      const seen = known.find(fp, title, body)
+      if (seen.where) { duplicate(seen.where); continue }
       /** @type {import('../inbox.js').Candidate} */
       const cand = {
         fingerprint: fp,
@@ -158,10 +191,10 @@ export async function capture(root, config, opts = {}) {
         capturedAt: nowIso(),
         redactions: t.redactions + b.redactions,
       }
-      if (!addCandidate(root, cand)) { result.duplicates++; continue }
-      known.add(fp, all)
+      if (!addCandidate(root, cand)) { duplicate('inbox'); continue }
+      known.add(fp, title, body)
       result.captured++
-      result.items.push({ fingerprint: fp, kind: cand.kind, title, tool: c.origin.tool, source: c.origin.source })
+      result.items.push({ fingerprint: fp, kind: cand.kind, title, tool: c.origin.tool, source: c.origin.source, ...(seen.confirms ? { confirms: seen.confirms } : {}) })
     }
   }
 
@@ -174,6 +207,27 @@ export async function capture(root, config, opts = {}) {
 
 /** @param {number} n @param {string} word */
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+/**
+ * What `capture` prints: the count with what was skipped as known, up to MAX_LISTED titles, and the candidates
+ * dropped because they held a secret. Duplicates within this run are "duplicates"; only matches with the team's
+ * rules, decisions and promoted learnings are "already in team context".
+ * @param {CaptureResult} r @returns {string[]}
+ */
+export function summaryLines(r) {
+  const known = [
+    r.duplicateOf.team ? `${r.duplicateOf.team} already in team context` : '',
+    r.duplicateOf.inbox ? `${r.duplicateOf.inbox} already in your inbox` : '',
+    r.duplicateOf.batch ? plural(r.duplicateOf.batch, 'duplicate') : '',
+  ].filter(Boolean)
+  const lines = [`captured ${plural(r.captured, 'new learning')}${known.length ? ` (${known.join(', ')})` : ''}`]
+  for (const i of r.items.slice(0, MAX_LISTED)) {
+    lines.push(`  ${i.title}${i.kind === 'decision' ? ' (decision)' : ''}${i.confirms ? ` (confirms ${i.confirms})` : ''}`)
+  }
+  if (r.items.length > MAX_LISTED) lines.push(`  ... and ${r.items.length - MAX_LISTED} more`)
+  if (r.dropped.redacted) lines.push(`${r.dropped.redacted} skipped: contained a secret`)
+  return lines
+}
 
 /** @param {string[]} args @param {any} ctx @returns {Promise<number>} */
 export async function run(args, ctx) {
@@ -193,7 +247,7 @@ export async function run(args, ctx) {
   }
   const r = await capture(ctx.root, ctx.config, opts)
   if (ctx.json) { ctx.emit(r); return 0 }
-  ctx.out(`captured ${plural(r.captured, 'new learning')} (${r.duplicates} already in team context)`)
+  for (const line of summaryLines(r)) ctx.out(line)
   for (const [id, s] of Object.entries(r.sources)) if (s.error) ctx.err(`agentlore capture: ${id} failed: ${s.error}`)
   return 0
 }

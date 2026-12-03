@@ -13,7 +13,9 @@ process.env.CLAUDE_CONFIG_DIR = join(sandbox, 'claude')
 process.env.CODEX_HOME = join(sandbox, 'codex')
 
 const { scrub } = await import('../src/scrub.js')
-const { maskBenign, secretLines } = await import('../src/checks/secrets.js')
+const frontmatter = await import('../src/frontmatter.js')
+const { maskBenign, placeholderLines, secretLines } = await import('../src/checks/secrets.js')
+const util = await import('../src/util.js')
 const common = await import('../src/sources/common.js')
 const memory = await import('../src/sources/claude-memory.js')
 const codex = await import('../src/sources/codex.js')
@@ -91,6 +93,25 @@ test('memoryBody: the Why/How regex with 100K spaces', () => {
 test('parseMemory: front matter values with spaces and a line separator', () => {
   fast('top level', () => memory.parseMemory(`---\nname:${' '.repeat(N)}a${LS}b\n---\nbody`))
   fast('nested', () => memory.parseMemory(`---\nmetadata:\n  type:${' '.repeat(N)}a${LS}b\n---\nbody`))
+})
+
+test('front matter parser: a value with 100K spaces before a lone CR or line separator', () => {
+  // Rules, decisions and Cursor rule files all go through this parser (lint, compile, capture, the hooks).
+  for (const br of ['\r', LS, String.fromCharCode(0x2029)]) {
+    fast('top-level value', () => frontmatter.parse(`---\ntitle:${' '.repeat(N)}a${br}b\n---\nbody`))
+    fast('block list item', () => frontmatter.parse(`---\nrefs:\n  -${' '.repeat(N)}a${br}b\n---\nbody`))
+    fast('many short lines', () => frontmatter.parse(`---\n${`k: ${' '.repeat(20)}a${br}b\n`.repeat(N / 30)}---\nbody`))
+  }
+})
+
+test('title matching, first person, capitalization and the [redacted] lint on 100K of one word', () => {
+  for (const u of ['a', 'n', "n'", 'an ', 'me', '`', 'I/', '[redacted', 'never ']) {
+    const text = rep(u, "n't")
+    fast(`titleKey ${JSON.stringify(u)}`, () => util.sameTitle(text, `x ${text}`))
+    fast(`firstPerson ${JSON.stringify(u)}`, () => common.firstPerson(text))
+    fast(`capitalize ${JSON.stringify(u)}`, () => common.capitalize(text))
+    fast(`placeholderLines ${JSON.stringify(u)}`, () => placeholderLines(text))
+  }
 })
 
 test('parseIndex: 100K [ and many links', () => {

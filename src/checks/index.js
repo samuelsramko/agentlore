@@ -10,11 +10,11 @@ import { checkDuplicates } from './duplicate.js'
 import { checkExpired, isExpired } from './expired.js'
 import { checkInjection } from './injection.js'
 import { checkSchema } from './schema.js'
-import { checkSecrets } from './secrets.js'
+import { checkPlaceholders, checkSecrets } from './secrets.js'
 import { checkStale } from './stale.js'
 
 /** Check ids in report order. */
-export const CHECKS = ['schema', 'size-budget', 'secrets', 'injection', 'conflict', 'duplicate', 'expired', 'stale-ref']
+export const CHECKS = ['schema', 'size-budget', 'secrets', 'injection', 'redacted', 'conflict', 'duplicate', 'expired', 'stale-ref']
 
 /**
  * Every rule and decision file, whatever its status (proposed ones are linted too), with its raw text.
@@ -48,6 +48,7 @@ export function runChecks(root, config, opts = {}) {
     ...checkBudget({ lines, maxLines: config?.budget?.maxLines ?? 200 }),
     ...checkSecrets(all),
     ...checkInjection(all),
+    ...checkPlaceholders(all),
     ...checkConflicts(rules, on),
     ...checkDuplicates(rules, on),
     ...checkExpired(rules, on),
