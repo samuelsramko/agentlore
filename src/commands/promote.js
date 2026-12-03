@@ -2,7 +2,7 @@
 // The branch/worktree/PR machinery lives in src/git.js (withTempWorktree), shared with `prune --pr`.
 import { join, relative } from 'node:path'
 import { parseArgs } from '../cli.js'
-import { renderedLine } from '../compile.js'
+import { cleanScope, renderedLine } from '../compile.js'
 import { DEFAULTS } from '../config.js'
 import { stringify } from '../frontmatter.js'
 import * as git from '../git.js'
@@ -62,8 +62,11 @@ function findMatch(pool, kind, c) {
   return named || pool.find((it) => matches(itemText(it, kind), c))
 }
 
-/** @param {Candidate} c */
-const scopeOf = (c) => (Array.isArray(c.scope) && c.scope.length ? c.scope.map(String) : ['**'])
+/**
+ * The scope written for a candidate: plain globs only (cleanScope, the rule lint applies), so an inbox entry captured
+ * by an older version with a newline or a space in its scope never makes the PR fail lint. @param {Candidate} c
+ */
+const scopeOf = (c) => cleanScope(c.scope)
 
 /**
  * Promotion order: `seen` across authors first (a learning that confirms an existing rule ranks by that rule's seen + 1),

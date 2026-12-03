@@ -1,20 +1,20 @@
 // Loads .agentlore/ for the checks and runs all of them. Used by lint, drift and prune.
-import { readFileSync } from 'node:fs'
 import { renderBlock } from '../compile.js'
 import { parse } from '../frontmatter.js'
-import { loadDecisions, loadRules } from '../model.js'
+import { loadDecisions, loadRules, readCapped } from '../model.js'
 import { today } from '../util.js'
 import { checkBudget } from './budget.js'
 import { checkConflicts } from './conflict.js'
 import { checkDuplicates } from './duplicate.js'
 import { checkExpired, isExpired } from './expired.js'
+import { checkFiles } from './files.js'
 import { checkInjection } from './injection.js'
 import { checkSchema } from './schema.js'
 import { checkPlaceholders, checkSecrets } from './secrets.js'
 import { checkStale } from './stale.js'
 
 /** Check ids in report order. */
-export const CHECKS = ['schema', 'size-budget', 'secrets', 'injection', 'redacted', 'conflict', 'duplicate', 'expired', 'stale-ref']
+export const CHECKS = ['file', 'schema', 'size-budget', 'secrets', 'injection', 'redacted', 'conflict', 'duplicate', 'expired', 'stale-ref']
 
 /**
  * Every rule and decision file, whatever its status (proposed ones are linted too), with its raw text.
@@ -24,8 +24,7 @@ export const CHECKS = ['schema', 'size-budget', 'secrets', 'injection', 'redacte
 export function loadDocs(root) {
   /** @param {import('../model.js').Item} item @param {'rule'|'decision'} kind @returns {import('./schema.js').Doc} */
   const doc = (item, kind) => {
-    let text = ''
-    try { text = readFileSync(item.file, 'utf8') } catch {}
+    const text = readCapped(item.file) ?? ''
     return { ...item, kind, text, hasFrontMatter: parse(text).hasFrontMatter }
   }
   return {
@@ -44,6 +43,7 @@ export function runChecks(root, config, opts = {}) {
   const all = [...rules, ...decisions]
   const { lines } = renderBlock(root, config)
   const findings = sortFindings([
+    ...checkFiles(root),
     ...checkSchema(rules, decisions),
     ...checkBudget({ lines, maxLines: config?.budget?.maxLines ?? 200 }),
     ...checkSecrets(all),

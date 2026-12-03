@@ -1,7 +1,7 @@
-import { lstatSync, readdirSync, readFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs'
 import { basename, join, relative, sep } from 'node:path'
 import { parse, stringify } from './frontmatter.js'
-import { decisionsDir, rulesDir } from './paths.js'
+import { ctxDir, decisionsDir, rulesDir } from './paths.js'
 import { slugify, today, writeFileAtomic } from './util.js'
 
 /**
@@ -10,9 +10,38 @@ import { slugify, today, writeFileAtomic } from './util.js'
  */
 
 export const SYMLINK_NOT_ALLOWED = 'symlink not allowed'
+export const NOT_REGULAR = 'not a regular file'
+/**
+ * Largest rule or decision file read (the same cap as a capture source, MAX_SOURCE_BYTES in sources/common.js). A
+ * rule body is at most 1,200 characters, so a bigger file is never a valid rule, and reading it would slow down every
+ * SessionStart hook: it is skipped, and lint reports it.
+ */
+export const MAX_FILE_BYTES = 64 * 1024
+export const TOO_LARGE = 'larger than 64 KB'
 
 /** @param {string} path @returns {import('node:fs').Stats | null} */
 const lstat = (path) => { try { return lstatSync(path) } catch { return null } }
+
+let buffer = Buffer.alloc(0)
+
+/**
+ * The text of a regular file of at most `max` bytes, without following a symlink; null when it is bigger (also when
+ * it grew after it was listed), not a regular file, or unreadable.
+ * @param {string} file @param {number} [max]
+ * @returns {string | null}
+ */
+export function readCapped(file, max = MAX_FILE_BYTES) {
+  let fd
+  try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)) } catch { return null }
+  let n = 0
+  try {
+    const st = fstatSync(fd)
+    if (!st.isFile() || st.size > max) return null
+    if (buffer.length < max + 1) buffer = Buffer.alloc(max + 1)
+    for (let r; n <= max && (r = readSync(fd, buffer, n, max + 1 - n, null)) > 0;) n += r
+  } catch { return null } finally { closeSync(fd) }
+  return n > max ? null : buffer.toString('utf8', 0, n)
+}
 
 /**
  * The first component of `dir` below `root` that is a symlink ('' when none; `root` itself is not checked).
@@ -29,8 +58,8 @@ function linkOnPath(root, dir) {
 
 /**
  * The rule or decision files of `dir`, plus what was skipped: a symlinked .agentlore/ or rules/decisions directory
- * (nothing in it is read), and entries that are symlinks or not regular files. Symlinks are never followed, so a
- * committed link to a file outside the repo can never reach a compiled block or a pull request.
+ * (nothing in it is read), and entries that are symlinks, not regular files, or over MAX_FILE_BYTES. Symlinks are
+ * never followed, so a committed link to a file outside the repo can never reach a compiled block or a pull request.
  * @param {string} dir @param {string} root @returns {{ files: string[], skipped: Skipped[] }}
  */
 function scanDir(dir, root) {
@@ -45,27 +74,58 @@ function scanDir(dir, root) {
     if (!f.endsWith('.md') || f.startsWith('.') || f.toLowerCase() === 'readme.md') continue
     const file = join(dir, f)
     const st = lstat(file)
-    if (st?.isFile()) files.push(file)
-    else skipped.push({ rel: relative(root, file), reason: st?.isSymbolicLink() ? SYMLINK_NOT_ALLOWED : 'not a regular file' })
+    if (st?.isFile() && st.size <= MAX_FILE_BYTES) files.push(file)
+    else skipped.push({ rel: relative(root, file), reason: st?.isSymbolicLink() ? SYMLINK_NOT_ALLOWED : st?.isFile() ? TOO_LARGE : NOT_REGULAR })
   }
   return { files, skipped }
 }
 
 /** @param {string} dir @param {string} root @returns {Item[]} */
 function loadDir(dir, root) {
-  return scanDir(dir, root).files.map((file) => {
-    const { data, body } = parse(readFileSync(file, 'utf8'))
+  /** @type {Item[]} */
+  const out = []
+  for (const file of scanDir(dir, root).files) {
+    const text = readCapped(file)
+    if (text === null) continue // replaced or grown since it was listed
+    const { data, body } = parse(text)
     const id = String(data.id ?? basename(file, '.md'))
-    return { id, file, rel: relative(root, file), data, body: body.trim() }
-  })
+    out.push({ id, file, rel: relative(root, file), data, body: body.trim() })
+  }
+  return out
 }
 
 /**
- * What loadRules and loadDecisions skip, for lint to report (e.g. as "symlink not allowed").
- * @param {string} root @returns {Skipped[]}
+ * Every symlink under .agentlore/ (8 levels deep at most, as promote checks), with .agentlore/ itself.
+ * @param {string} root @returns {string[]} paths relative to root
  */
-export const listSkipped = (root) => [...scanDir(rulesDir(root), root).skipped, ...scanDir(decisionsDir(root), root).skipped]
-  .filter((s, i, all) => all.findIndex((o) => o.rel === s.rel) === i)
+function linksUnder(root) {
+  /** @type {string[]} */
+  const out = []
+  /** @param {string} rel @param {number} depth */
+  const walk = (rel, depth) => {
+    const st = lstat(join(root, rel))
+    if (!st) return
+    if (st.isSymbolicLink()) { out.push(rel); return }
+    if (!st.isDirectory() || depth > 8) return
+    let names = []
+    try { names = readdirSync(join(root, rel)).sort() } catch { return }
+    for (const e of names) walk(join(rel, e), depth + 1)
+  }
+  walk(relative(root, ctxDir(root)), 0)
+  return out
+}
+
+/**
+ * What loadRules and loadDecisions skip (a symlink, not a regular file, over 64 KB), plus every other symlink under
+ * .agentlore/, which makes promote refuse to commit. Lint reports each one as an error.
+ * @param {string} root @param {{ links?: boolean }} [opts] links: false lists only the skipped rules and decisions
+ * @returns {Skipped[]}
+ */
+export function listSkipped(root, opts = {}) {
+  const links = opts.links === false ? [] : linksUnder(root).map((rel) => ({ rel, reason: SYMLINK_NOT_ALLOWED }))
+  return [...scanDir(rulesDir(root), root).skipped, ...scanDir(decisionsDir(root), root).skipped, ...links]
+    .filter((s, i, all) => all.findIndex((o) => o.rel === s.rel) === i)
+}
 
 /** @param {string} root */
 export const loadRules = (root) => loadDir(rulesDir(root), root)

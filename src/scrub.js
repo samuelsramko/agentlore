@@ -41,6 +41,8 @@ const PATTERNS = [
   [/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql):\/\/[^\s/@'"]*@[^\s'"]*/gi, R],
   [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, R], // JWT
   [VENDOR, R],
+  // Slack incoming webhook and workflow URLs: the path is the credential (its last part is too short for TOKEN).
+  [/(?<![A-Za-z0-9.-])(?:https?:\/\/)?hooks\.slack\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9]+\/[A-Za-z0-9_/-]+/gi, R],
   [/(?<![A-Za-z0-9])((?:Account|SharedAccess)Key=)[^;\s"'&]{8,}/g, `$1${R}`], // Azure connection strings
   [/(?<![A-Za-z0-9])(sig=)[A-Za-z0-9%+/=_-]{16,}/g, `$1${R}`], // Azure SAS signatures
 ]
@@ -247,6 +249,138 @@ function redactAssignments(s) {
   return { text: count ? out + s.slice(at) : s, count }
 }
 
+// Passwords in command-line flags: `curl -u user:pass` (also -uuser:pass, --user user:pass, --user=user:pass) and the
+// MySQL and MariaDB clients' `-pPASS` / `-p'PASS'` (with a space after -p the client prompts instead). A flag counts
+// only after its program name in the same command, a run without a line break, |, ; or &: so `docker run -u 1000:1000`,
+// `docker run -p3306:3306 mysql` and `mkdir -pv` stay as they are.
+const COMMAND = /[^\n|;&]+/g
+const CURL = /(?<![\w.-])curl(?![\w-])/
+const CURL_USER = /(?<![\w-])(?:-u[ \t]*|--user(?:[ \t]+|=))(?=\S)/g
+const MYSQL = /(?<![\w.-])(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlcheck|mysqlsh|mariadb|mariadb-dump|mariadb-admin)(?![\w-])/
+const MYSQL_PASS = /(?<![\w-])-p(?=\S)/g
+
+/** True for a flag value that is a reference or a placeholder ($DB_PASS, "${TOKEN}", <password>, password). @param {string} v */
+const flagReference = (v) => !v || BENIGN_VALUE.test(v) || PLACEHOLDER_VALUES.has(v.toLowerCase())
+
+/**
+ * Redacts the password of each matching flag in one command. `pick` returns the part of the flag value to redact as
+ * [from, to] offsets into the value, or null.
+ * @param {string} cmd @param {RegExp} flag @param {number} after the flag must start at or after this index
+ * @param {(value: string) => [number, number] | null} pick
+ * @returns {{ text: string, count: number }}
+ */
+function redactFlags(cmd, flag, after, pick) {
+  let out = ''
+  let at = 0
+  let count = 0
+  flag.lastIndex = after
+  for (let m; (m = flag.exec(cmd));) {
+    const v = readValue(cmd, m.index + m[0].length)
+    flag.lastIndex = Math.max(flag.lastIndex, v.to)
+    const span = pick(v.value)
+    if (!span) continue
+    out += cmd.slice(at, v.from + span[0]) + R
+    at = v.from + span[1]
+    count++
+  }
+  return { text: count ? out + cmd.slice(at) : cmd, count }
+}
+
+/** Redacts passwords given to curl and the MySQL clients on the command line. @param {string} s @returns {{ text: string, count: number }} */
+function redactCommands(s) {
+  let count = 0
+  const text = s.replace(COMMAND, (cmd) => {
+    const curl = CURL.exec(cmd)
+    if (curl) {
+      const r = redactFlags(cmd, CURL_USER, curl.index, (v) => {
+        const colon = v.indexOf(':')
+        return colon === -1 || flagReference(v.slice(colon + 1)) ? null : [colon + 1, v.length]
+      })
+      cmd = r.text
+      count += r.count
+    }
+    const mysql = MYSQL.exec(cmd)
+    if (mysql) {
+      const r = redactFlags(cmd, MYSQL_PASS, mysql.index, (v) => (flagReference(v) ? null : [0, v.length]))
+      cmd = r.text
+      count += r.count
+    }
+    return cmd
+  })
+  return { text, count }
+}
+
+// A secret written as prose: "the password is Hunter2Hunter2", "the staging token is `...`", "the PIN is 4821",
+// "passphrase: correct horse battery". Most such sentences describe a secret instead ("the token is short-lived",
+// "the password is stored in 1Password", "the API key is read from $API_KEY"), so an unquoted value counts only when
+// it mixes letters with digits or symbols and is not a technical term (base64url-encoded, HS256, SHA-256, 30s). A
+// passphrase is the rest of the clause, unless that starts like a description ("passphrase: ask the team lead").
+const PHRASE = /(?<![A-Za-z0-9])(pass[ -]?phrase|password|passwd|passcode|pin|token|secret|api[ _-]?key|access[ _-]?key|secret[ _-]?key)s?(?:[ \t]+(?:for|of|on)[ \t]+[^\s,;:]{1,60})?(?:[ \t]+(?:is|was|are|were|equals)[ \t]+(?:(?:(?:set|changed|reset|updated)[ \t]+to|now|still|currently|actually|literally)[ \t]+)?|[ \t]*:[ \t]*)/gi
+const TECH = /^(?:base(?:16|32|36|58|62|64)(?:url)?|sha\d{1,3}|md[45]|utf\d{1,2}(?:mb\d)?|[hrpe]s\d{3}|aes\d{0,3}|x509|x25519|ed25519|p\d{3}|argon2(?:id|i|d)?|pbkdf2|oauth\d?|https?\d?|ipv[46]|uuid(?:v\d)?|s3|ec2|k8s|i18n|l10n|e2e|\d+fa|v\d+|\d+(?:ms|[smhdwkbx%]|kb|mb|gb|tb|px|bits?|bytes?|chars?|hex|digits?)?)$/i
+const PROSE_START = new Set(('a an the this that it its your our their my is are was were be been not never always only must ' +
+  'should can will may in at on from to by for with via inside under stored kept saved held lives set required optional ' +
+  'needed managed generated rotated shared provided given sent read loaded injected passed configured defined documented ' +
+  'listed found located available missing empty unset same different unique long short too per see ask use check rotate ' +
+  'store keep put change reset expire expires expired encrypted hashed hidden private public none any every each also ' +
+  'still now just').split(' '))
+
+/**
+ * The rest of the clause from `start`: up to a line break, a quote, or . ; , ! ? before a space (120 chars at most).
+ * @param {string} s @param {number} start
+ */
+function readClause(s, start) {
+  let i = start
+  while (i < s.length && i - start < 120) {
+    const c = s[i]
+    if (c === '\n' || c === '"' || c === "'" || c === '`') break
+    if ('.;,!?'.includes(c) && (i + 1 >= s.length || /\s/.test(s[i + 1]))) break
+    i++
+  }
+  while (i > start && /\s/.test(s[i - 1])) i--
+  return { value: s.slice(start, i), from: start, to: i, quote: '' }
+}
+
+/**
+ * True when a prose value is a secret. @param {string} key lowercase @param {{ value: string, quote: string }} v
+ * @param {boolean} phrase the key is a passphrase and the value the rest of the clause
+ */
+function proseSecret(key, v, phrase) {
+  const w = v.value
+  if (!w || benignValue(w)) return false
+  if (v.quote) return true
+  if (phrase) return !PROSE_START.has(w.split(/\s/)[0].toLowerCase())
+  if (/^(?:pin|passcode)s?$/.test(key) && /^\d{4,}$/.test(w)) return true
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(w)) return false // a URL; one with a password is redacted by PATTERNS
+  return /[A-Za-z]/.test(w) && /[0-9!@#$%^&*+=~?|]/.test(w) &&
+    !w.split(/[-_./:]+/).every((seg) => !seg || /^[A-Za-z]+$/.test(seg) || TECH.test(seg))
+}
+
+/** Redacts secrets written as prose. @param {string} s @returns {{ text: string, count: number }} */
+function redactPhrases(s) {
+  let out = ''
+  let at = 0
+  let count = 0
+  PHRASE.lastIndex = 0
+  for (let m; (m = PHRASE.exec(s));) {
+    const key = m[1].toLowerCase()
+    const phrase = /^pass[ -]?phrase$/.test(key)
+    if (!phrase && m[0].includes(':')) continue // `password: x` is an assignment, handled by redactAssignments
+    const head = m.index + m[0].length
+    let v = phrase && !'"\'`'.includes(s[head] ?? '') ? readClause(s, head) : readValue(s, head)
+    if (!v.quote && !phrase) { // a bare value ends before the sentence does
+      let to = v.to
+      while (to > v.from && '.)!?:'.includes(s[to - 1])) to--
+      v = { ...v, value: s.slice(v.from, to), to }
+    }
+    PHRASE.lastIndex = Math.max(head, v.to)
+    if (!proseSecret(key, v, phrase)) continue
+    out += s.slice(at, v.from) + R
+    at = v.to
+    count++
+  }
+  return { text: count ? out + s.slice(at) : s, count }
+}
+
 /** Cuts text to `max` chars without leaving the start of a token at the end. @param {string} s @param {number} max */
 function cut(s, max) {
   let i = max
@@ -273,9 +407,11 @@ export function scrub(text, opts = {}) {
     redactions++
     return `${kind} ${R}`
   })
-  const assigned = redactAssignments(out)
-  out = assigned.text
-  redactions += assigned.count
+  for (const step of [redactAssignments, redactCommands, redactPhrases]) {
+    const r = step(out)
+    out = r.text
+    redactions += r.count
+  }
   out = out.replace(EMAIL, () => { redactions++; return '[email]' })
   out = out.replace(TOKEN, (m) => {
     if (!isSecretRun(m)) return m

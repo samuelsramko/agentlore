@@ -113,6 +113,52 @@ test('scrub: emails with underscores and connection strings with a password', ()
   assert.equal(scrub('Tests use postgres://localhost:5432/app_test.').redactions, 0)
 })
 
+// Passwords on command lines, Slack webhook URLs and secrets written as prose. Values are generated: a word, digits,
+// mixed case (Hunter2Hunter2-style), as people choose them.
+/** @param {() => number} r */
+const human = (r) => pick(r, LETTERS, 6) + pick(r, '0123456789', 2) + pick(r, LETTERS, 6) + pick(r, B62, 4)
+const LOWER = 'abcdefghijklmnopqrstuvwxyz'
+const FORMS = {
+  'curl -u user:pass': (r) => { const v = human(r); return { text: `curl -s -u deploy:${v} https://api.example.com/v1/items`, secret: v } },
+  'curl -uuser:pass': (r) => { const v = human(r); return { text: `curl -udeploy:${v} https://api.example.com`, secret: v } },
+  'curl -u "user:pass"': (r) => { const v = human(r); return { text: `curl -u "deploy:${v}" https://api.example.com`, secret: v } },
+  'curl --user user:pass': (r) => { const v = human(r); return { text: `curl --user deploy:${v} https://api.example.com`, secret: v } },
+  'curl --user=user:pass': (r) => { const v = human(r); return { text: `curl --user='deploy:${v}' https://api.example.com`, secret: v } },
+  'mysql -pPASS': (r) => { const v = human(r); return { text: `mysql -h db -u app -p${v} app_db`, secret: v } },
+  "mysql -p'PASS'": (r) => { const v = human(r); return { text: `mysql -uapp -p'${v}' app_db`, secret: v } },
+  'mysqldump -p"PASS"': (r) => { const v = human(r); return { text: `docker exec db mysqldump -u root -p"${v}" app_db > dump.sql`, secret: v } },
+  'Slack webhook URL': (r) => {
+    const v = pick(r, B62, 24)
+    return { text: `https://hooks.slack.com/services/T${pick(r, '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ', 8)}/B${pick(r, '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ', 10)}/${v}`, secret: v }
+  },
+  '"password is X"': (r) => { const v = human(r); return { text: `the staging password is ${v}`, secret: v } },
+  '"the token is X"': (r) => { const v = human(r); return { text: `the token is ${v}.`, secret: v } },
+  '"the API key for staging is set to X"': (r) => { const v = human(r); return { text: `the API key for staging is set to ${v}`, secret: v } },
+  '"the password is `X`"': (r) => { const v = pick(r, LOWER, 10); return { text: `the password is \`${v}\``, secret: v } },
+  '"passphrase: two words"': (r) => {
+    const v = `${pick(r, LOWER, 6)} ${pick(r, LOWER, 7)}`
+    return { text: `passphrase: ${v}`, secret: v }
+  },
+  '"the passphrase is three words"': (r) => {
+    const v = `${pick(r, LOWER, 5)} ${pick(r, LOWER, 6)} ${pick(r, LOWER, 5)}`
+    return { text: `the passphrase is ${v}, keep it`, secret: v }
+  },
+}
+for (const [name, make] of Object.entries(FORMS)) {
+  test(`scrub: no leaks over 200 generated cases: ${name}`, () => {
+    const seed = [...name].reduce((h, c) => (h * 37 + c.charCodeAt(0)) >>> 0, 13)
+    assert.deepEqual(leaks(seed, make), [])
+  })
+}
+
+test('scrub: command-line passwords keep the rest of the command; a PIN written as prose is redacted', () => {
+  const v = human(prng(31))
+  assert.equal(scrub(`curl -u deploy:${v} https://api.example.com`).text, 'curl -u deploy:[redacted] https://api.example.com')
+  assert.equal(scrub(`mysql -uroot -p'${v}' app`).text, "mysql -uroot -p'[redacted]' app")
+  assert.equal(scrub('The PIN is 4821.').text, 'The PIN is [redacted].')
+  assert.equal(scrub(`Passphrase: ${pick(prng(32), LOWER, 6)} ${pick(prng(33), LOWER, 6)}.`).text, 'Passphrase: [redacted].')
+})
+
 test('scrub: the reviewer\'s literal cases', () => {
   for (const text of ['export DB_PASSWORD=Hunter2Hunter2', 'STRIPE_SECRET=Hunter2Hunter2', 'GITHUB_TOKEN=Hunter2Hunter2',
     'oauth_token = Hunter2Hunter2', '{"password": "Hunter2Hunter2"}', '{"apiKey": "Hunter2Hunter2"}']) {
@@ -144,6 +190,18 @@ const CLEAN = [
   'sort_key = created_at', 'primary_key: tenant_id', 'bypass: true', 'max_tokens=4096', 'monkey = banana',
   'token_url=https://auth.example.com/token', 'PASSWORD_FILE=/run/secrets/db', 'credentials: include',
   'Basic authentication-related changes', 'PUBLIC_KEY=ssh-ed25519', 'token=[redacted]',
+  // flags that look like passwords but are not, and passwords that are references
+  'docker run -u 1000:1000 node:20', 'curl -u "$API_USER:$API_TOKEN" https://api.example.com', 'curl -u deploy: https://x.example',
+  'curl -u ${USER}:${TOKEN} https://x.example', 'mysql -u root -p app_db', 'mysql -p"$MYSQL_PWD" app_db',
+  'docker run -p3306:3306 mysql:8', 'mkdir -pv build && mysql -u root -p app_db', 'mysql --protocol=tcp --port=3306 app_db',
+  'git push -u origin main', 'Slack webhooks look like https://hooks.slack.com/services/... and live in Vault.',
+  // prose about a secret, not the secret
+  'The token is short-lived.', 'The token is base64url-encoded and HS256-signed.', 'The token is valid for 3600s.',
+  'The password is at least 12 characters.', 'The API key is read from $API_KEY.', 'The token is `$GITHUB_TOKEN`.',
+  'The token is SHA-256 hashed.', 'The password is argon2id-hashed.', 'The token is 64 hex characters.',
+  'The password is stored in 1Password.', 'The passphrase is stored in 1Password.', 'Passphrase: ask the team lead.',
+  'The token is a JWT; the secret is in Vault.', 'The access key is AWS-managed.', 'Tokens are UUIDv4 strings.',
+  'The token is at https://auth.example.com/token.', 'The password is <your-password>.',
 ]
 test('scrub: paths, file names, long identifiers and harmless assignments stay clean', () => {
   for (const ok of CLEAN) assert.equal(scrub(`Call ${ok} first.`).redactions, 0, ok)

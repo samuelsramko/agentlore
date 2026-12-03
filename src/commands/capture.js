@@ -2,6 +2,7 @@
 // Collects local learnings from the configured sources into the private inbox. See SPEC.md "Sources (capture)".
 // Silent and never throws with --auto (it runs in the background after every Claude Code session).
 import { userInfo } from 'node:os'
+import { cleanScope } from '../compile.js'
 import { listCandidates, addCandidate, loadState, saveState } from '../inbox.js'
 import { asList, decisionSummary, loadDecisions, loadRules } from '../model.js'
 import { scrub } from '../scrub.js'
@@ -185,7 +186,7 @@ export async function capture(root, config, opts = {}) {
         kind: classify(all),
         title,
         body,
-        scope: Array.isArray(c.scope) && c.scope.length ? c.scope : ['**'],
+        scope: cleanScope(c.scope), // plain globs only, as lint requires; ["**"] when none is left
         author,
         origin: c.origin,
         capturedAt: nowIso(),

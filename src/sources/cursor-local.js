@@ -2,6 +2,7 @@
 // that exist only on this machine. Files agentlore generates (agentlore*.mdc) are skipped.
 import { existsSync, readdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { cleanScope } from '../compile.js'
 import { parse } from '../frontmatter.js'
 import { run } from '../util.js'
 import { extractItems, isDir, readSource, skippedNote, splitLearning, takeBudget } from './common.js'
@@ -54,12 +55,14 @@ function walk(dir, rel, depth = 0) {
   return out
 }
 
-/** Cursor `globs` (comma-separated string or list) as a agentlore scope. @param {any} data @returns {string[]} */
+/**
+ * Cursor `globs` (comma-separated string or list) as a agentlore scope. Entries that are not plain globs (a newline or
+ * a space in them) are dropped, see cleanScope. @param {any} data @returns {string[]}
+ */
 export function mdcScope(data) {
   if (data.alwaysApply === true) return ['**']
   const raw = Array.isArray(data.globs) ? data.globs : typeof data.globs === 'string' ? data.globs.split(',') : []
-  const globs = raw.map((g) => String(g).trim().replace(/^["']|["']$/g, '')).filter((g) => g && !g.startsWith('/') && !g.includes('..'))
-  return globs.length ? globs : ['**']
+  return cleanScope(raw.map((g) => String(g).trim().replace(/^["']|["']$/g, '')).filter((g) => g && !g.includes('..')))
 }
 
 /**

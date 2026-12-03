@@ -24,6 +24,19 @@ export const MAX_GLOB = 200
 /** @param {unknown} s */
 export const isSafeGlob = (s) => typeof s === 'string' && s.length <= MAX_GLOB && SAFE_GLOB.test(s)
 
+/**
+ * The scope capture and promote write for a learning: the entries the schema check accepts (isSafeGlob) that stay
+ * inside the repository (no leading / and no .. segment), at most 10, and ["**"] when none is left. Scopes come from
+ * local files (a Cursor rule's `globs`) and model output, so an entry with a newline or a space is dropped here
+ * instead of reaching a pull request that lint then fails.
+ * @param {unknown} v @returns {string[]}
+ */
+export function cleanScope(v) {
+  const ok = asList(v).map((g) => g.trim()).filter((g) => isSafeGlob(g) && !g.startsWith('/') && !g.split('/').includes('..'))
+  const out = [...new Set(ok)].slice(0, 10)
+  return out.length ? out : ['**']
+}
+
 /** Block targets keep everything outside the markers. */
 const BLOCK_TARGETS = /** @type {Record<string, string>} */ ({
   claude: 'CLAUDE.md',

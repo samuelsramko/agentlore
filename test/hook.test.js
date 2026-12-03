@@ -103,6 +103,29 @@ test('the injected block is capped to budget.maxLines', () => {
   assert.match(lines[5], /^\(\d+ more lines in \.agentlore\/\)$/)
 })
 
+test('session-start never reads a 20 MB rule file: it answers fast and notes the skipped file without naming it', async () => {
+  const { root } = makeRepo(base, { remote: false })
+  // 20 MB: reading and parsing it (compile check, render, drift) took 3 to 5 s before rule reads were capped at 64 KB.
+  writeFileSync(join(root, '.agentlore', 'rules', 'huge.md'), `---\nid: huge\ntitle: HUGE_RULE_TITLE\n---\n${'Use pnpm for every install. '.repeat(750_000)}\n`)
+  writeFileSync(join(root, '.agentlore', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\n')
+  await sessionStart(root, { source: 'startup' }) // loads the modules once
+  const t0 = performance.now()
+  const out = await sessionStart(root, { source: 'startup' })
+  const ms = performance.now() - t0
+  assert.ok(ms < 500, `session-start took ${Math.round(ms)} ms`)
+  const ctx = contextOf(out)
+  assert.match(ctx, /Keep pull requests small/, 'the other rules still reach the agent')
+  assert.match(ctx, /agentlore: 1 rule or decision file in \.agentlore\/ was skipped \(over 64 KB, a symlink, or not a regular file\), so the team context may be incomplete; `npx agentlore lint` names it\.$/)
+  assert.doesNotMatch(ctx, /HUGE_RULE_TITLE|huge/)
+
+  // Through the CLI too, with the targets up to date: the note alone.
+  rmSync(join(root, '.agentlore', 'rules', 'small-prs.md'))
+  const r = cli(['hook', 'session-start'], { cwd: root, input: JSON.stringify({ cwd: root, source: 'startup' }) })
+  assert.equal(r.status, 0)
+  assert.ok(r.ms < 1500, `took ${r.ms} ms`)
+  assert.match(contextOf(r.stdout), /^agentlore: 1 rule or decision file in \.agentlore\/ was skipped/)
+})
+
 test('session-start uses the payload cwd and skips repos without .agentlore', () => {
   const { root } = makeRepo(base, { remote: false })
   writeFileSync(join(root, '.agentlore', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\n')
