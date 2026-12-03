@@ -1,16 +1,13 @@
 // agentlore uninstall: removes what init and compile set up. Team rules in .agentlore/ stay unless --purge.
 import { existsSync, lstatSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { BEGIN, END } from '../compile.js'
+import { findBlock } from '../compile.js'
 import { stateDir } from '../paths.js'
 import { SETTINGS, removeHooks } from '../settings.js'
 import { resolveInside, safeWrite } from '../util.js'
 import { WORKFLOW, isGeneratedWorkflow } from './init.js'
 
-const USAGE = `Usage: agentlore uninstall [--dry-run] [--purge]
-
-Removes the agentlore hooks from .claude/settings.json, the CI workflow, the generated blocks and files,
-and the git post-commit hook. Your rules in .agentlore/ stay; --purge removes them and your local inbox too.`
+// Usage and --help live in src/cli.js, which handles them before any command runs.
 
 const BLOCK_FILES = ['CLAUDE.md', 'AGENTS.md', '.github/copilot-instructions.md']
 
@@ -21,19 +18,25 @@ const BLOCK_FILES = ['CLAUDE.md', 'AGENTS.md', '.github/copilot-instructions.md'
  */
 export const withoutHooks = (text) => removeHooks(text)
 
-/** Removes the marked block; returns '' when nothing else is left. @param {string} text */
+/**
+ * Removes the generated block, found the way compile finds it (`findBlock`: the first BEGIN line to the last END line;
+ * a marker inside a line or a fenced code block is not a boundary). Text before and after it stays, one blank line
+ * apart. Returns null when there is no block and '' when nothing else is left.
+ * @param {string} text
+ */
 export function withoutBlock(text) {
-  const s = text.indexOf(BEGIN)
-  const e = text.indexOf(END)
-  if (s === -1 || e < s) return null
-  const out = (text.slice(0, s).replace(/\s*$/, '') + '\n' + text.slice(e + END.length).replace(/^\s*\n/, '')).replace(/^\s+$/, '')
-  return out.trim() ? out.replace(/\n{3,}$/, '\n') : ''
+  const at = findBlock(text)
+  if (!at) return null
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  const before = text.slice(0, at.start).trimEnd()
+  const after = text.slice(at.end).replace(/^(?:[ \t]*\r?\n)+/, '') // the rest of the END line, then blank lines
+  if (!after.trim()) return before ? before + eol : ''
+  return before ? before + eol + eol + after : after
 }
 
 /** @param {string[]} args @param {any} ctx @returns {Promise<number>} */
 export async function run(args, ctx) {
   const flags = ctx.flags || {}
-  if (flags.help) { ctx.out(USAGE); return 0 }
   const { root } = ctx
   const dry = Boolean(flags['dry-run'])
   /** @type {string[]} */
