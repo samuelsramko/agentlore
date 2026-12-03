@@ -1,53 +1,284 @@
 // Removes secrets and personal data from a learning before it leaves the machine. See SPEC.md "Scrubbing".
+//
+// Every pattern runs in linear time. A pattern that scans an unbounded run either starts only where that run
+// starts (a lookbehind on the run's own characters), has a bounded quantifier, or succeeds once it has scanned
+// the run, so no run is rescanned from each of its characters. Text over MAX_SCRUB_CHARS is cut before scanning.
 import { home } from './paths.js'
 
 const R = '[redacted]'
 
+/** Longest text scanned; the rest is dropped and counts as one redaction. Candidates over 600 chars are dropped anyway. */
+export const MAX_SCRUB_CHARS = 8 * 1024
+
+// Known token formats. Each starts where no letter or digit precedes it and needs no check after its run.
+const VENDOR = new RegExp('(?<![A-Za-z0-9])(?:' + [
+  'sk-ant-[A-Za-z0-9_-]{10,}',
+  'sk-[A-Za-z0-9_-]{16,}', // OpenAI and others
+  'gh[pousr]_[A-Za-z0-9]{20,}', // GitHub
+  'github_pat_[A-Za-z0-9_]{20,}',
+  'xox(?:[abeoprs]|e\\.xox[abeoprs])-[A-Za-z0-9-]{10,}', // Slack; xoxe = refresh tokens
+  '(?:AKIA|ASIA)[0-9A-Z]{16}', // AWS access key ids
+  'AIza[0-9A-Za-z_-]{30,}', // Google API keys
+  'ya29\\.[0-9A-Za-z_-]{20,}', // Google OAuth access tokens
+  'glpat-[A-Za-z0-9_-]{16,}', // GitLab
+  'npm_[A-Za-z0-9]{30,}',
+  'shp(?:at|ss|ca|pa)_[A-Fa-f0-9]{32}', // Shopify
+  'sq0(?:atp|csp)-[A-Za-z0-9_-]{20,}', // Square
+  'hf_[A-Za-z0-9]{30,}', // Hugging Face
+  'do[opr]_v1_[a-f0-9]{64}', // DigitalOcean
+  'key-[a-f0-9]{32}', // Mailgun
+  'SK[0-9a-fA-F]{32}(?![A-Za-z0-9])', // Twilio API keys
+  '(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}', // Stripe secret and restricted keys
+  'pk_live_[A-Za-z0-9]{10,}', // Stripe live publishable keys
+].join('|') + ')', 'g')
+
 /** @type {Array<[RegExp, string]>} order matters: specific before generic */
 const PATTERNS = [
-  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, R],
-  [/\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@[^\s'"]+/gi, R], // URL with user:password
-  [/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|mssql):\/\/[^\s'"]+/gi, R],
-  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, R], // JWT
-  [/\b(?:sk-ant-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|shpat_[A-Fa-f0-9]{32}|sq0atp-[A-Za-z0-9_-]{20,})\b/g, R],
-  [/\b((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|auth)\s*[:=]\s*)(["']?)[^\s"',;]{4,}\2/gi, `$1${R}`],
-  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/g, `$1 ${R}`],
+  // Service account JSON ("private_key": "-----BEGIN ...\n...") up to its closing quote, or the end of the line.
+  [/(["'])private_key\1([ \t]*:[ \t]*)(["'])(?:(?!\3)[^\\\n]|\\.)*(?:\3|(?=\n)|$)/g, `$1private_key$1$2$3${R}$3`],
+  [/-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g, R],
+  [/\b[a-z][a-z0-9+.-]{0,40}:\/\/[^\s/:@]*:[^\s/@]+@[^\s'"]+/gi, R], // URL with user:password
+  [/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql):\/\/[^\s/@'"]*@[^\s'"]*/gi, R],
+  [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, R], // JWT
+  [VENDOR, R],
+  [/(?<![A-Za-z0-9])((?:Account|SharedAccess)Key=)[^;\s"'&]{8,}/g, `$1${R}`], // Azure connection strings
+  [/(?<![A-Za-z0-9])(sig=)[A-Za-z0-9%+/=_-]{16,}/g, `$1${R}`], // Azure SAS signatures
 ]
 
-const EMAIL = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g
-const HIGH_ENTROPY = /\b[A-Za-z0-9+/_=-]{32,}\b/g
+const BEARER = /\b(Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{12,})/g
 
-/** Shannon entropy in bits per char. @param {string} s */
-function entropy(s) {
-  const counts = new Map()
-  for (const c of s) counts.set(c, (counts.get(c) || 0) + 1)
-  let h = 0
-  for (const n of counts.values()) { const p = n / s.length; h -= p * Math.log2(p) }
-  return h
+// The `key =` / `key:` head of an assignment in env, shell, JSON, YAML, TOML and markdown ("**Password:** x") form.
+// Keys start where no key character precedes them. The value is read in code, and only after a secret key, so a
+// harmless key never swallows the text after it (`https:` before `//host/?token=...`) and no value is scanned twice.
+const ASSIGN = /(?<![A-Za-z0-9_.$-])(["'`]?)(-{0,2}[A-Za-z][A-Za-z0-9_.-]{0,63})\1(?:\*\*|__)?[ \t]*[:=](?:\*\*|__)?[ \t]*/g
+const VALUE_END = new Set([' ', '\t', '\n', '\r', '\f', '\v', '"', "'", '`', ',', ';'])
+
+// A key is secret when its last word is one of these ...
+const SECRET_WORDS = new Set(['password', 'passwd', 'passphrase', 'secret', 'token', 'credential', 'credentials',
+  'apikey', 'privatekey', 'secretkey', 'accesskey', 'auth'])
+// ... or is key/pass/pwd after any word but these (sort_key, primary key, PUBLIC_KEY, bypass are not secrets).
+// Alone, key/pass/pwd only count in SCREAMING_CASE (KEY=..., but not "Key: the cache must be warm").
+const AMBIGUOUS_WORDS = new Set(['key', 'pass', 'pwd'])
+const BENIGN_QUALIFIERS = new Set(('sort primary partition foreign cache idempotency unique composite compound natural ' +
+  'surrogate candidate hash range row lookup index map dict object react dedup dedupe group join cluster routing shard ' +
+  'public pub publishable hot short keyboard translation i18n label field column attribute attr prop property config ' +
+  'setting settings registry cursor page pagination next sequence by sur com over tres first second third last single ' +
+  'multi dry full one two render build test lint compile file path s3 bucket env').split(' '))
+
+// Whole values that are references or placeholders. None can contain `=` or `:`, so skipping such a value
+// cannot hide another assignment.
+const BENIGN_VALUE = new RegExp('^(?:' + [
+  '\\$\\{\\{[^{}=:]*\\}\\}', // ${{secrets.X}}
+  '\\$\\{?[A-Z_][A-Z0-9_]*\\}?', // $VAR, ${VAR}
+  '%[A-Z_][A-Z0-9_]*%',
+  '(?:process\\.env|import\\.meta\\.env|os\\.environ|ENV)\\.[A-Za-z_][A-Za-z0-9_]*',
+  '(?:os\\.environ|ENV)\\[[^\\]=:]*\\]',
+  '(?:os\\.getenv|os\\.environ\\.get|ENV\\.fetch)\\([^)=:]*\\)',
+  'secrets\\.[A-Za-z_][A-Za-z0-9_]*',
+  '<[A-Za-z][A-Za-z _.-]{0,60}>', // <your-token>
+  '\\{\\{[^{}=:]*\\}\\}',
+  'x{3,}', 'X{3,}', '\\*{3,}', '\\.{3,}', '…',
+  '\\[(?:redacted|email)\\][.)\\]]*',
+  '(?:your|my)[-_][A-Za-z_-]*',
+  '(?:~|\\.{1,2})?/[A-Za-z0-9_./~-]*', // a path
+].join('|') + ')$')
+const PLACEHOLDER_VALUES = new Set(('true false null none nil undefined string str number int integer bool boolean any ' +
+  'object unknown required optional include omit same-origin changeme example dummy placeholder redacted secret ' +
+  'password todo tbd empty env auto default enabled disabled yes no on off').split(' '))
+
+const EMAIL = /(?<![\w.%+-])[\w.%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g
+const TOKEN = /(?<![A-Za-z0-9_+/=-])[A-Za-z0-9_+/=-]{32,}/g
+const PARTS = /[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+/g
+
+/** Lowercase words of a key name: snake, kebab, dotted and camelCase. @param {string} key */
+function keyWords(key) {
+  return key.replace(/^-+/, '').split(/[_.-]+|(?<=[a-z0-9])(?=[A-Z])/).filter(Boolean).map((w) => w.toLowerCase())
+}
+
+/** True when an assignment to this key holds a secret. @param {string} key */
+export function secretKey(key) {
+  const words = keyWords(key)
+  const last = words[words.length - 1] || ''
+  if (SECRET_WORDS.has(last)) return true
+  if (!AMBIGUOUS_WORDS.has(last)) return false
+  if (words.length > 1) return !BENIGN_QUALIFIERS.has(words[words.length - 2])
+  // Alone, KEY= and PASS= in SCREAMING_CASE (PWD= is the shell's working directory).
+  return last !== 'pwd' && /^[A-Z]+$/.test(key.replace(/^-+/, ''))
+}
+
+/** True for values that are references or placeholders, not secrets ("<your-token>." in a sentence too). @param {string} v */
+function benignValue(v) {
+  let end = v.length
+  while (end > 0 && '.)!?'.includes(v[end - 1])) end--
+  const w = v.slice(0, end)
+  return w.length < 4 || PLACEHOLDER_VALUES.has(w.toLowerCase()) || BENIGN_VALUE.test(w)
+}
+
+// Common words without a vowel, so paths like src/pkg/cfg read as words.
+const NO_VOWEL_WORDS = new Set(('src pnpm npm sdk sdks cfg ctx pkg pkgs tmp msg msgs btn dst cwd pwd sql dns rpc grpc ' +
+  'http https xml css scss svg png jpg gif cdn ssh gpg tls ssl jwt mcp cli lts std cmd crm cms kms rds sqs sns dlq ' +
+  'ttl dll rgb hsl tsx jsx mjs cjs mdx yml ddl dml nfs smtp html pdf csv').split(' '))
+
+/**
+ * A part of an identifier that reads as a word: 3+ letters with a vowel (or a known abbreviation like src).
+ * All-caps parts are words only in an all-caps segment (SCREAMING_SNAKE); in mixed case they are acronyms
+ * at best (HTTP in parseHTTPResponse), and in random strings they are noise.
+ * @param {string} p @param {boolean} capsSegment
+ */
+function isWord(p, capsSegment) {
+  if (p.length < 3 || /[^A-Za-z]/.test(p)) return false
+  if (!capsSegment && !/[a-z]/.test(p)) return false
+  return /[aeiouy]/i.test(p) || NO_VOWEL_WORDS.has(p.toLowerCase())
+}
+
+/** Letter parts, word parts, digit chars and letter/digit switches of one segment. @param {string} seg */
+function segmentStats(seg) {
+  const s = { parts: 0, letterParts: 0, words: 0, digits: 0, switches: 0, chars: seg.length }
+  const caps = !/[a-z]/.test(seg)
+  let prevDigit = null
+  for (const p of seg.match(PARTS) || []) {
+    const digit = p.charCodeAt(0) <= 57
+    s.parts++
+    if (digit) s.digits += p.length
+    else { s.letterParts++; if (isWord(p, caps)) s.words++ }
+    if (prevDigit !== null && prevDigit !== digit) s.switches++
+    prevDigit = digit
+  }
+  return s
+}
+
+/**
+ * Words, not randomness: most letter parts are words, digits are a minority, and letters and digits rarely
+ * alternate (a random base36 or hex string switches every few characters; x402, e2e and OAuth2 switch once or twice).
+ * @param {ReturnType<typeof segmentStats>} s
+ */
+const mostlyWords = (s) => s.words > 0 && s.words * 2 > s.letterParts && s.digits * 2 <= s.chars &&
+  (s.switches <= 2 || s.switches * 8 <= s.chars)
+
+/**
+ * True when a long run is a path, file name or identifier made of real words: at least 3 segments between
+ * separators (/ _ - + =), most of them words (src/feature-v2-flags, 20261201120000_add_ledger_entries; number
+ * segments are neutral), and no segment that is itself a random blob (a key or hash inside a path). A run with
+ * fewer separators passes only as a camelCase name of words with at most one number (useOAuth2TokenRefresh...).
+ * @param {string} tok
+ */
+function isWordy(tok) {
+  const segs = tok.split(/[/_+=-]+/).filter(Boolean)
+  const all = { parts: 0, letterParts: 0, words: 0, digits: 0, switches: 0, chars: 0 }
+  let wordSegs = 0
+  let neutral = 0
+  for (const seg of segs) {
+    const s = segmentStats(seg)
+    for (const k of /** @type {Array<keyof typeof all>} */ (Object.keys(all))) all[k] += s[k]
+    // numbers, sizes and tiny segments (2026, 10K, v2, x402, ui) say nothing either way
+    if (!s.letterParts || seg.length <= 2 || (s.digits && seg.length <= 5 && s.switches <= 2)) neutral++
+    else if (mostlyWords(s)) wordSegs++
+    else if (seg.length >= 12 && s.digits) return false
+  }
+  if (segs.length >= 3 && neutral === segs.length) return true // a list of numbers: 2026/12/01, 5K/10K/50K
+  if (all.digits * 2 > all.chars) return false
+  if (segs.length >= 3) return wordSegs * 2 > segs.length - neutral
+  return all.parts >= 5 && all.switches <= 2 && wordSegs === segs.length - neutral && mostlyWords(all)
+}
+
+/**
+ * A run of 32+ token characters is a secret when it mixes letters and digits and is not made of words.
+ * Without digits it is an identifier (kebab, snake, camel case), unless a long mixed-case segment flips case
+ * every couple of letters like random base62 does (camelCase words average five letters or more).
+ * @param {string} tok
+ */
+export function isSecretRun(tok) {
+  if (!/[A-Za-z]/.test(tok)) return false
+  if (/^0x[0-9a-fA-F]{40}$/.test(tok)) return false // an Ethereum address is public; 0x + 64 hex (a private key) is not exempt
+  if (/[0-9]/.test(tok)) return !isWordy(tok)
+  return tok.split(/[/_+=-]+/).some((seg) => {
+    if (seg.length < 16 || !/[a-z]/.test(seg) || !/[A-Z]/.test(seg)) return false
+    const s = segmentStats(seg)
+    return s.letterParts * 3 > seg.length && s.words * 2 <= s.letterParts
+  })
+}
+
+/** True when the text contains a known token format (GitHub, AWS, Slack, Stripe...). @param {string} text */
+export function hasVendorToken(text) {
+  VENDOR.lastIndex = 0
+  const hit = VENDOR.test(String(text ?? ''))
+  VENDOR.lastIndex = 0
+  return hit
+}
+
+/**
+ * The value after an assignment head at `start`: a quoted string up to its closing quote on the same line, or a
+ * bare run up to whitespace, a quote, comma or semicolon (also after an opening quote that never closes).
+ * @param {string} s @param {number} start @returns {{ value: string, from: number, to: number, quote: string }}
+ */
+function readValue(s, start) {
+  const q = s[start]
+  if (q === '"' || q === "'" || q === '`') {
+    let i = start + 1
+    while (i < s.length && s[i] !== q && s[i] !== '\n') i++
+    if (s[i] === q) return { value: s.slice(start + 1, i), from: start + 1, to: i, quote: q }
+    start++
+  }
+  let i = start
+  while (i < s.length && !VALUE_END.has(s[i])) i++
+  return { value: s.slice(start, i), from: start, to: i, quote: '' }
+}
+
+/** Redacts the values of secret assignments. @param {string} s @returns {{ text: string, count: number }} */
+function redactAssignments(s) {
+  let out = ''
+  let at = 0
+  let count = 0
+  ASSIGN.lastIndex = 0
+  for (let m; (m = ASSIGN.exec(s));) {
+    const key = m[2]
+    if (!secretKey(key)) continue // scanning goes on right after the head, inside what follows
+    const head = m.index + m[0].length
+    const v = readValue(s, head)
+    ASSIGN.lastIndex = Math.max(head, v.to)
+    if (!v.value || benignValue(v.value)) continue
+    // "Token: rotate it monthly" is a sentence: a one-word label, a colon, then plain words.
+    if (!v.quote && /^[A-Za-z][a-z]*$/.test(key) && m[0].includes(':') && /^[A-Za-z][a-z]*$/.test(v.value) &&
+      /^ +[A-Za-z]/.test(s.slice(v.to, v.to + 8))) continue
+    out += s.slice(at, v.from) + R
+    at = v.to
+    count++
+  }
+  return { text: count ? out + s.slice(at) : s, count }
+}
+
+/** Cuts text to `max` chars without leaving the start of a token at the end. @param {string} s @param {number} max */
+function cut(s, max) {
+  let i = max
+  if (!/\s/.test(s[max] ?? '')) while (i > 0 && !/\s/.test(s[i - 1])) i--
+  return s.slice(0, i)
 }
 
 /**
  * @param {string} text
+ * @param {{ maxChars?: number }} [opts] maxChars: longest text scanned (default MAX_SCRUB_CHARS); the rest is dropped
  * @returns {{ text: string, redactions: number }}
  */
-export function scrub(text) {
+export function scrub(text, opts = {}) {
   let out = String(text ?? '')
   let redactions = 0
+  const max = opts.maxChars ?? MAX_SCRUB_CHARS
+  if (out.length > max) { out = `${cut(out, max)} ${R}`; redactions++ }
   for (const [re, rep] of PATTERNS) {
-    out = out.replace(re, (...m) => { redactions++; return typeof rep === 'string' ? rep.replace(/\$(\d)/g, (_, i) => m[Number(i)] ?? '') : rep })
+    re.lastIndex = 0
+    out = out.replace(re, (...m) => { redactions++; return rep.replace(/\$(\d)/g, (_, i) => m[Number(i)] ?? '') })
   }
+  out = out.replace(BEARER, (m, kind, tok) => {
+    if (!/[0-9+/=]|[a-z][A-Z]/.test(tok)) return m // "Basic authentication-related" is prose
+    redactions++
+    return `${kind} ${R}`
+  })
+  const assigned = redactAssignments(out)
+  out = assigned.text
+  redactions += assigned.count
   out = out.replace(EMAIL, () => { redactions++; return '[email]' })
-  out = out.replace(HIGH_ENTROPY, (m) => {
-    if (m.includes('/') && m.split('/').length > 2) return m // a path, not a token
-    // Identifiers: words joined by - or _ (kebab, snake, SCREAMING_SNAKE), camelCase or PascalCase names.
-    if (/^[A-Za-z][a-z0-9]*(?:[-_][A-Za-z0-9][a-z0-9]*)+$/.test(m) || /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(m)) return m
-    if (/^(?:[A-Z]?[a-z]+)(?:[A-Z][a-z]+|\d{1,4})+$/.test(m)) return m
-    // Paths and file names (e.g. 20261201120000_add_ledger_entries, src/feature-v2-flags): mostly real words.
-    const parts = m.split(/[/_.-]+/).filter(Boolean)
-    if (parts.length >= 3 && parts.filter((p) => /^[A-Za-z]{3,}$/.test(p)).length * 2 >= parts.length) return m
-    // A real token mixes letters and digits; pure words or pure hex-free text is not one.
-    if (!/[0-9]/.test(m) || !/[A-Za-z]/.test(m)) return m
-    if (entropy(m) < (m.length < 40 ? 4.0 : 3.7)) return m
+  out = out.replace(TOKEN, (m) => {
+    if (!isSecretRun(m)) return m
     redactions++
     return R
   })

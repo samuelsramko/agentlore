@@ -1,30 +1,33 @@
 // Lint check "secrets": any line the scrubber would redact is an error. Shared rules are loaded into every
 // developer's agent and live in git history, so a key in a rule is a leaked key. Findings never echo the value.
-import { scrub } from '../scrub.js'
-
-const KNOWN_PREFIX = /^(?:sk-|ghp_|gho_|ghs_|github_pat_|xox[abpr]-|AKIA|AIza|glpat-|npm_|shpat_|sq0atp-|eyJ)/
+import { hasVendorToken, scrub } from '../scrub.js'
 
 /**
- * Masks things that look like secrets to the scrubber but are not: env-var references, template
- * placeholders, the scrubber's own markers, and long identifiers (slugs, camelCase names) without random parts.
+ * True when a placeholder's inner text is itself a secret (`$ghp_...`, `<AKIA...>`). Nothing under 8 chars is
+ * (the shortest the scrubber finds is `token=abcd`), which keeps a line of many short references cheap.
+ * @param {string} inner
+ */
+const looksSecret = (inner) => inner.length >= 8 && (hasVendorToken(inner) || scrub(inner, { maxChars: Infinity }).redactions > 0)
+
+/** A variable name: SCREAMING_SNAKE, lower_snake or camelCase, no mix of random case and digits. @param {string} s */
+const varName = (s) => /^[A-Z_][A-Z0-9_]*$/.test(s) || /^[a-z_][a-z0-9_]*$/.test(s) || /^[a-z]+(?:[A-Z][a-z]+)*$/.test(s)
+
+/**
+ * Masks things that look like secrets to the scrubber but are not: env-var references, template placeholders
+ * and the scrubber's own markers. A mask applies only when the text inside does not itself look like a secret,
+ * so `$ghp_...`, `${AKIA...}` or `<ghp_...>` stay visible. Long identifiers need no mask: the scrubber already
+ * leaves runs made of words alone.
  * @param {string} line
  */
 export function maskBenign(line) {
   return line
     .replace(/\[redacted\]|\[email\]/g, 'x')
-    .replace(/\$\{\{[^}]*\}\}/g, '$E') // GitHub Actions expressions
-    .replace(/\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/g, '$E') // $VAR, ${VAR}
-    .replace(/\b(?:process\.env|os\.environ|ENV)(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]]{1,60}\])/g, 'env')
-    .replace(/<[A-Za-z][A-Za-z0-9 _.-]{0,40}>/g, '<p>') // <your-token>
+    .replace(/\$\{\{([^{}]*)\}\}/g, (m, inner) => (looksSecret(inner) ? m : '$E')) // GitHub Actions expressions
+    .replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, inner) => (varName(inner) && !looksSecret(inner) ? '$E' : m)) // $VAR, ${VAR}
+    .replace(/\b(?:process\.env|os\.environ|ENV)(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[([^\]]{1,60})\])/g,
+      (m, prop, index) => (looksSecret(prop ?? index) ? m : 'env'))
+    .replace(/<([A-Za-z][A-Za-z0-9 _.-]{0,40})>/g, (m, inner) => (/\d/.test(inner) || looksSecret(inner) ? m : '<p>')) // <your-token>
     .replace(/\b(?:x{3,}|X{3,})\b|\*{3,}|\.{3}|…/g, 'x')
-    .replace(/[A-Za-z0-9_-]{32,}/g, (tok) => (isIdentifier(tok) ? 'ident' : tok))
-}
-
-/** A long token made only of words and numbers (kebab, snake, camel case), not a random string. @param {string} tok */
-function isIdentifier(tok) {
-  if (KNOWN_PREFIX.test(tok)) return false
-  if (!/\d/.test(tok)) return true
-  return tok.split(/[-_]/).every((part) => /^[A-Za-z]*$/.test(part) || /^\d+$/.test(part))
 }
 
 /** 1-based line numbers that contain a secret-like value. @param {string} text */
@@ -33,7 +36,8 @@ export function secretLines(text) {
   const out = []
   for (let i = 0; i < lines.length; i++) {
     if (!lines[i].trim()) continue
-    if (scrub(lines[i]).redactions > 0 && scrub(maskBenign(lines[i])).redactions > 0) out.push(i + 1)
+    const opts = { maxChars: Infinity } // lint reads whole lines; the scrubber is linear, so no cut is needed
+    if (scrub(lines[i], opts).redactions > 0 && scrub(maskBenign(lines[i]), opts).redactions > 0) out.push(i + 1)
   }
   return out
 }
