@@ -160,6 +160,18 @@ export async function driftConflicts(root, config, load, deadline) {
 }
 
 export const STALE_HEADER = 'agentlore: the team context below is newer than your local CLAUDE.md; where they differ, follow this one'
+
+/**
+ * The note for rule and decision files agentlore skipped ('' when none): files over 64 KB (never read, so a huge file
+ * cannot slow down the session start), symlinks, and anything that is not a regular file. Counts only: a file name
+ * comes from the repository and is not shown to the agent.
+ * @param {number} n
+ */
+export function skippedNote(n) {
+  if (!n) return ''
+  const files = n === 1 ? '1 rule or decision file in .agentlore/ was' : `${n} rule or decision files in .agentlore/ were`
+  return `agentlore: ${files} skipped (over 64 KB, a symlink, or not a regular file), so the team context may be incomplete; \`npx agentlore lint\` names ${n === 1 ? 'it' : 'them'}.`
+}
 export const CONFLICT_HEADER = 'agentlore: your local instructions conflict with team rules. Follow the team rule, or propose a change to .agentlore/ instead of working around it.'
 
 /**
@@ -296,6 +308,12 @@ export async function sessionStart(root, opts = {}) {
   if (opts.source !== 'compact') { try { notice = prNotice(root, config) } catch {} }
   /** @type {string} */
   let stale = ''
+  // Rule and decision files over 64 KB are never read (MAX_FILE_BYTES in src/model.js); the note says so.
+  let skipped = ''
+  try {
+    const { listSkipped } = await import('../model.js')
+    skipped = skippedNote(listSkipped(root, { links: false }).length)
+  } catch {}
   try {
     const { compile, renderBlock } = await import('../compile.js')
     if (compile(root, config, { check: true }).outOfDate.length) {
@@ -309,12 +327,13 @@ export async function sessionStart(root, opts = {}) {
     const lines = conflicts.slice(0, 3).map((c) => (/^agentlore:/.test(c) ? c : `agentlore: ${c}`).slice(0, 260))
     warn = capText([CONFLICT_HEADER, ...lines].join('\n'))
   }
-  // The conflict lines are short and always kept; the team block gets the rest of the room.
+  // The conflict lines and the skipped note are short and always kept; the team block gets the rest of the room.
+  const kept = [warn, skipped].filter(Boolean).join('\n\n')
   if (stale) {
-    const room = warn ? 2 : 0
-    stale = capText(stale, MAX_CONTEXT_CHARS - warn.length - room, MAX_CONTEXT_BYTES - Buffer.byteLength(warn, 'utf8') - room)
+    const room = kept ? 2 : 0
+    stale = capText(stale, MAX_CONTEXT_CHARS - kept.length - room, MAX_CONTEXT_BYTES - Buffer.byteLength(kept, 'utf8') - room)
   }
-  const parts = [stale, warn].filter(Boolean)
+  const parts = [stale, warn, skipped].filter(Boolean)
   /** @type {Record<string, any>} */
   const out = {}
   if (notice) {

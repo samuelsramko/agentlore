@@ -7,6 +7,7 @@
 import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { cleanScope } from '../compile.js'
 import { privacyOptIn } from '../config.js'
 import { claudeDir, claudeProjectKey } from '../paths.js'
 import { scrub } from '../scrub.js'
@@ -154,9 +155,8 @@ function clean(items) {
     const body = typeof it.body === 'string' ? oneLine(it.body) : ''
     if (!title) continue
     const raw = Array.isArray(it.scope) ? it.scope : typeof it.scope === 'string' ? [it.scope] : []
-    const scope = raw.filter((g) => typeof g === 'string').map((g) => g.trim())
-      .filter((g) => g && g.length <= 200 && !g.startsWith('/') && !g.startsWith('~') && !g.split('/').includes('..')).slice(0, 10)
-    out.push({ title, body, scope: scope.length ? scope : ['**'] })
+    // Plain globs inside the repo only (cleanScope): model output can hold a newline or a space.
+    out.push({ title, body, scope: cleanScope(raw.filter((g) => typeof g === 'string')) })
     if (out.length >= 5) break
   }
   return out

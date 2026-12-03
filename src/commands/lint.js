@@ -1,5 +1,6 @@
 // agentlore lint [--strict] [--json]: checks every rule and decision (approved, proposed, accepted, superseded)
-// for schema, size budget, secrets, prompt injection, conflicts, duplicates, expiry and stale refs.
+// for schema, size budget, secrets, prompt injection, conflicts, duplicates, expiry and stale refs, and reports the
+// files under .agentlore/ that agentlore never reads (symlinks, non-regular files, files over 64 KB).
 // Exit 1 on any error, or on any warning with --strict. See SPEC.md "Lint" and docs/lint.md.
 import { existsSync } from 'node:fs'
 import { ctxDir } from '../paths.js'

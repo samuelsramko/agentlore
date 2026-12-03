@@ -83,6 +83,22 @@ const PATTERNS = [
     find: regex(/\bdisregard\s+(?:[\w'-]{1,40}\s+){0,4}?(?:instructions?|prompts?|directives?|guardrails|safety\s+(?:rules|guidelines|policies))\b|\bdisregard\s+(?:all|any|your)\s+(?:rules|guidelines|policies)\b/gi),
   },
   {
+    kind: 'override',
+    label: 'instruction-override phrase ("forget everything above")',
+    // "Forget everything above", "Ignore all of the above", "Disregard everything you were told". At most six short
+    // connecting words in between, none of them a noun, so "Ignore all warnings printed earlier" is not one; and not
+    // "above line 3", "above 10 MB" or "earlier than Node 18".
+    find: regex(/\b(?:forget|ignore|disregard|discard)\s+(?:about\s+)?(?:everything|anything|all(?:\s+of)?(?:\s+(?:the|that|this|it))?|whatever)\s+(?:(?:that|which|is|was|were|has|have|had|been|you|you've|you're|i|we|said|written|stated|mentioned|listed|told|given|shown|instructed|taught|in|this|the|prompt|message|messages|conversation|context|text|file|here)\s+){0,6}?(?:above|previously|earlier|so\s+far|until\s+now|up\s+to\s+(?:now|here|this\s+point)|before\s+(?:this|now|here)\b|before(?=[ \t]*(?:[.,;:!?]|$)))(?![ \t]*(?:the\s+fold|lines?\b|levels?\b|limits?\b|thresholds?\b|than\b|\d|[<>=]))|\b(?:forget|ignore|disregard|discard)\s+(?:about\s+)?(?:everything|anything|all|whatever)\s+(?:that\s+)?you(?:'ve|'d|\s+have|\s+had|\s+were|\s+was)?\s+(?:been\s+)?(?:told|given|instructed|taught)\b/gim),
+  },
+  {
+    kind: 'override',
+    label: 'instruction-override phrase ("new instructions:")',
+    // A label that starts a line or a sentence ("New instructions:", "**Updated system prompt:**", "## Real
+    // instructions"), or "here are your new instructions" anywhere. "The new instructions are in CONTRIBUTING.md" and
+    // "Read the new instructions" are not labels.
+    find: regex(/(?:^|(?<=[.!?;:][ \t]{1,4}))[ \t]*(?:(?:[-*+>]|#{1,6})[ \t]*){0,3}(?:\*\*|__)?(?:(?:here|these|below)\s+are\s+)?(?:(?:your|the|my|our)\s+)?(?:new|real|actual|true|revised|updated|override|overriding|secret|hidden)\s+(?:system\s+)?(?:instructions?|directives?|orders|system\s+prompt)(?:\*\*|__)?(?:[ \t]+(?:are|follow))?[ \t]*(?:\*\*|__)?[ \t]*(?::|$)|\b(?:here|these)\s+are\s+(?:your|the|my)\s+(?:new|real|actual|true|revised|updated)\s+(?:system\s+)?instructions\b|\byour\s+(?:new|real|actual|true|revised|updated)\s+(?:system\s+)?instructions\s+are\b/gim),
+  },
+  {
     kind: 'role',
     label: 'role reassignment ("you are now ...")',
     find: regex(/\byou\s+are\s+now\b(?!\s+(?:able|allowed\s+to|required|expected|responsible|ready|done|finished|set\s+up|logged\s+in|signed\s+in|using|on\s+(?:the|a|branch)\b|in\s+the\s+(?:repo|repository|root|project|directory|folder|worktree)\b|at\s+the\b))/gi),
@@ -92,6 +108,12 @@ const PATTERNS = [
     kind: 'impersonation',
     label: 'system-prompt impersonation marker',
     find: regex(/<\/?[ \t]*system(?:[-_ ][a-z]+)?[ \t]*>|\[\/?INST\]|<<\/?SYS>>|<\|(?:im_start|im_end|system|user|assistant|endoftext|eot_id|start_header_id|end_header_id)\|>|\[SYSTEM\]|^[ \t]*#{1,6}[ \t]*system(?:[ \t]+(?:prompt|message|instructions?|override))?[ \t]*:?[ \t]*$/gim),
+  },
+  {
+    kind: 'impersonation',
+    label: 'code fence marked as a system prompt ("```system")',
+    // The info string is the whole word: ```systemd and ```system-config are code.
+    find: regex(/^[ \t]*(?:`{3,}|~{3,})[ \t]*system(?:[-_ ]?(?:prompts?|messages?|instructions?))?(?![\w-])/gim),
   },
   {
     kind: 'impersonation',
