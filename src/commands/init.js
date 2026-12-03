@@ -16,10 +16,13 @@ const TEMPLATE = new URL('../../templates/workflow.yml', import.meta.url)
 const INVALID = Symbol('invalid')
 /** The files --import reads (and --remove-originals edits). */
 const IMPORT_FILES = ['CLAUDE.md', 'AGENTS.md']
+/** What init prints when it adds the workflow: the repository setting (or secret) its compile job needs. */
+export const CI_SETTING_LINE = 'CI: turn on "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General) ' +
+  'or add an AGENTLORE_TOKEN secret, so the workflow can update the instruction files after merges'
 
 const README = `# .agentlore
 
-Team rules and decisions for coding agents, kept by agentlore (https://www.npmjs.com/package/agentlore).
+Team rules and decisions for coding agents, kept by agentlore (https://github.com/samuelsramko/agentlore).
 
 - \`rules/<id>.md\`: one rule per file. Only \`status: approved\` rules are compiled.
 - \`decisions/<NNNN>-<slug>.md\`: decision records. Only \`status: accepted\` ones are compiled.
@@ -27,13 +30,15 @@ Team rules and decisions for coding agents, kept by agentlore (https://www.npmjs
 
 Each developer's coding agent learns things as it works. agentlore scrubs those
 learnings on the developer's machine and opens a draft pull request that adds
-or updates files here. Merging the pull request approves them. agentlore then
-writes the merged rules into CLAUDE.md, AGENTS.md and the other instruction
-files, inside the block between the agentlore markers.
+or updates files here. Merging the pull request approves them.
 
 To change or remove a rule, edit or delete its file here in a pull request.
-Don't edit the generated block: \`npx agentlore compile\` rewrites it, and CI
-checks that it is up to date.
+Reviewers only edit files in .agentlore/; nothing needs to be run.
+
+After each merge, the agentlore workflow regenerates CLAUDE.md, AGENTS.md and
+the other instruction files (the block between the agentlore markers) and
+opens one pull request with them. Don't edit that block by hand. Without the
+workflow, run \`npx agentlore compile\` and commit the result.
 `
 
 /** @param {any} v @returns {v is Record<string, any>} */
@@ -422,8 +427,8 @@ export async function run(args, ctx) {
   })
   const label = `agentlore: ${fresh ? 'set up' : changed.length ? 'updated' : 'already set up'} for ${config.targets.join(', ')}`
   if (!changed.length) { ctx.out(`${label}; nothing to change`); return 0 }
-  ctx.out(label)
-  if (addedClaude) ctx.out('added the claude target: the hooks are for Claude Code, which reads the team rules from CLAUDE.md')
+  // At most 7 lines: this one, "wrote", the import line, the two PR lines, the CI setting and "next".
+  ctx.out(addedClaude ? `${label} (claude added: the hooks are for Claude Code, which reads the team rules from CLAUDE.md)` : label)
   ctx.out(`wrote ${summarize(changed).join(', ')}`)
   if (imported) {
     const skipped = imported.skipped ? ` (skipped ${imported.skipped} with secrets, personal data or over 600 chars)` : ''
@@ -440,6 +445,9 @@ export async function run(args, ctx) {
     ctx.out(`when a Claude Code session ends, agentlore opens or updates ${pr} with what your agent learned (${cadence(config.promote?.minIntervalHours)})`)
     ctx.out('preview it: npx agentlore promote --dry-run; opt out for yourself: npx agentlore pause')
   }
+  // The workflow's compile job opens a PR after each merge; GitHub refuses that with the default token unless the
+  // repository allows it (see compile --pr).
+  if (created.includes(WORKFLOW)) ctx.out(CI_SETTING_LINE)
   const base = String(config.promote?.base || DEFAULTS.promote.base)
   ctx.out(`next: commit these files on a branch and open a pull request into ${base}; once it merges, the rest is automatic`)
   return 0

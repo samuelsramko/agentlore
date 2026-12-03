@@ -1,8 +1,16 @@
 {
   "name": "agentlore",
   "version": "0.1.0",
-  "description": "Team memory for coding agents: what each developer's agent learns becomes a reviewed, shared rule for everyone's agents. Git-native, zero dependencies, invisible after init.",
+  "description": "Team memory for coding agents: what each developer's agent learns becomes a reviewed, shared rule for every agent on the team, through pull requests and generated CLAUDE.md, AGENTS.md, Copilot and Cursor rule files. No runtime dependencies.",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/samuelsramko/agentlore.git"
+  },
+  "homepage": "https://github.com/samuelsramko/agentlore#readme",
+  "bugs": {
+    "url": "https://github.com/samuelsramko/agentlore/issues"
+  },
   "bin": {
     "agentlore": "bin/agentlore.js"
   },

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +11,7 @@ const sandbox = realpathSync(mkdtempSync(join(tmpdir(), 'agentlore-drift-')))
 const ENV = { HOME: join(sandbox, 'home'), AGENTLORE_HOME: join(sandbox, 'agentlore-home'), CLAUDE_CONFIG_DIR: join(sandbox, 'claude') }
 Object.assign(process.env, ENV)
 
-const { MAX_FILE_BYTES, MAX_TOTAL_BYTES, conflictsForSession, drift, excerpt, localSources, proseOnly, readCapped } = await import('../src/commands/drift.js')
+const { MAX_FILE_BYTES, MAX_TOTAL_BYTES, conflictsForSession, descriptionValue, drift, excerpt, localSources, proseOnly, readCapped } = await import('../src/commands/drift.js')
 const { compile } = await import('../src/compile.js')
 const { loadConfig } = await import('../src/config.js')
 const { addCandidate } = await import('../src/inbox.js')
@@ -153,6 +153,29 @@ test('proseOnly: links to memory files are blanked in linear time', () => {
   assert.ok(performance.now() - t < 200)
 })
 
+test('proseOnly: a description line with 100K spaces before a lone CR or line separator stays linear', () => {
+  const LS = String.fromCharCode(0x2028)
+  const PS = String.fromCharCode(0x2029)
+  const N = 100_000
+  for (const tail of ['\rx\ry', `${LS}x${LS}y`, `${PS}x${PS}y`, 'value']) {
+    const text = `---\ndescription:${' '.repeat(N)}${tail}\nname: x\n---\nUse npm.\n`
+    const t = performance.now()
+    const out = proseOnly(text, { keepDescription: true }).split('\n')
+    const ms = performance.now() - t
+    assert.ok(ms < 200, `took ${ms.toFixed(0)} ms`)
+    // Same result as /^description:\s*(.*)$/: a value that still holds a line break is not a description.
+    const re = `description:${' '.repeat(50)}${tail}`.match(/^description:\s*(.*)$/)
+    assert.equal(out[1], re ? re[1] : '')
+    assert.equal(out[4], 'Use npm.')
+  }
+  // descriptionValue matches the regex it replaces
+  for (const line of ['description: Prefer npm', 'description:', 'description:   ', 'description:\tx', 'description:\rx', 'description: a\rb',
+    `description: ${LS}x`, 'name: x', ' description: x', 'description:x']) {
+    const m = line.match(/^description:\s*(.*)$/)
+    assert.equal(descriptionValue(line), m ? m[1] : null, JSON.stringify(line))
+  }
+})
+
 test('proseOnly blanks front matter, code, headings and the agentlore block but keeps line numbers', () => {
   const text = '---\ndescription: Prefer npm\nname: x\n---\n# Heading\nUse npm.\n```\nnpm i\n```\n<!-- agentlore:begin -->\nUse pnpm.\n<!-- agentlore:end -->\n'
   const out = proseOnly(text, { keepDescription: true }).split('\n')
@@ -174,7 +197,8 @@ test('drift CLI: short text report and exit 1 on drift; --json; exit 0 when in s
   assert.equal(r.status, 1, r.stderr)
   const lines = r.stdout.trim().split('\n')
   assert.match(lines[0], /^agentlore drift: 3 conflicts, 1 file out of date$/)
-  assert.ok(lines.some((l) => /^out of date {2}CLAUDE\.md: run agentlore compile$/.test(l)))
+  // Without the workflow nothing regenerates the files: compile them and commit.
+  assert.ok(lines.some((l) => l === 'out of date  CLAUDE.md: behind .agentlore/; run agentlore compile and commit the result'), r.stdout)
   assert.ok(lines.some((l) => /^conflict {5}CLAUDE\.local\.md:3 "Use npm for installs\." vs team rule use-pnpm$/.test(l)))
   assert.ok(lines.length <= 8)
 
@@ -184,10 +208,56 @@ test('drift CLI: short text report and exit 1 on drift; --json; exit 0 when in s
   assert.equal(out.ok, false)
   assert.equal(out.conflicts.length, 3)
   assert.deepEqual(out.outOfDate, ['CLAUDE.md'])
+  assert.deepEqual(out.regenerating, [])
 
   const clean = repo({ local: false })
   compile(clean, loadConfig(clean))
   const ok = cli(clean)
   assert.equal(ok.status, 0, ok.stdout + ok.stderr)
   assert.match(ok.stdout, /^agentlore drift: in sync/)
+})
+
+/** @param {string} cwd @param {...string} args */
+function git(cwd, ...args) {
+  const r = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, env: { ...process.env, ...ENV }, encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+}
+
+test('drift CLI: right after a merge, files the workflow regenerates are reported but do not fail; a hand edit does', () => {
+  const root = realpathSync(mkdtempSync(join(sandbox, 'merged-')))
+  git(root, 'init', '-q', '-b', 'main')
+  put(join(root, '.agentlore', 'config.json'), JSON.stringify({ version: 1, targets: ['claude', 'agents'] }))
+  put(join(root, '.agentlore', 'rules', 'use-pnpm.md'), '---\nid: use-pnpm\ntitle: Use pnpm, not npm\nstatus: approved\n---\nUse pnpm for every install and script.\n')
+  put(join(root, '.github', 'workflows', 'agentlore.yml'), 'jobs:\n  compile:\n    steps:\n      - run: npx -y agentlore@0.1.0 compile --pr\n')
+  put(join(root, 'AGENTS.md'), '# Agents\n')
+  compile(root, loadConfig(root))
+  git(root, 'add', '-A')
+  git(root, 'commit', '-q', '-m', 'set up')
+  // A merged pull request changed only .agentlore/: the generated files are behind until the workflow's PR merges.
+  put(join(root, '.agentlore', 'rules', 'run-tests.md'), '---\nid: run-tests\ntitle: Run the tests before pushing\nstatus: approved\n---\n')
+  git(root, 'add', '-A')
+  git(root, 'commit', '-q', '-m', 'merge a rule')
+
+  const r = cli(root)
+  assert.equal(r.status, 0, r.stdout + r.stderr)
+  assert.deepEqual(r.stdout.trim().split('\n'), [
+    'agentlore drift: 2 files to be regenerated after the merge',
+    "after merge  CLAUDE.md, AGENTS.md: behind .agentlore/ until the agentlore workflow's PR with the regenerated files merges; run agentlore compile to update them here now",
+  ])
+  const j = JSON.parse(cli(root, '--json').stdout)
+  assert.equal(j.ok, true)
+  assert.deepEqual(j.outOfDate, ['CLAUDE.md', 'AGENTS.md'])
+  assert.deepEqual(j.regenerating, ['CLAUDE.md', 'AGENTS.md'])
+
+  // A generated block edited by hand is drift: exit 1.
+  put(join(root, 'AGENTS.md'), readFileSync(join(root, 'AGENTS.md'), 'utf8').replace('Use pnpm for every install and script.', 'Use npm.'))
+  const edited = cli(root)
+  assert.equal(edited.status, 1, edited.stdout)
+  assert.ok(edited.stdout.includes('out of date  AGENTS.md: differs from .agentlore/ and from the last commit; run agentlore compile'), edited.stdout)
+  assert.ok(edited.stdout.includes('after merge  CLAUDE.md: behind .agentlore/ until'), edited.stdout)
+
+  // Without the compile job (or the Action in compile mode) nothing regenerates them: the files are drift again.
+  put(join(root, '.github', 'workflows', 'agentlore.yml'), 'jobs: {}\n')
+  assert.deepEqual(JSON.parse(cli(root, '--json').stdout).regenerating, [])
+  assert.equal(cli(root).status, 1)
 })

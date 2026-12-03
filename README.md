@@ -1,169 +1,124 @@
 # agentlore
 
-agentlore turns what each developer's coding agent learns into reviewed rules that every agent on the team follows.
+Team memory for coding agents. What one developer's agent learns becomes a reviewed rule that every agent on the team reads.
 
-Coding agents made each engineer faster, but not the team. Every developer has their own agent setup, memory and rules on their laptop; Claude Code's auto memory, for example, is [not shared across machines](https://code.claude.com/docs/en/memory). So the same decisions get re-made on isolated machines, and review becomes the bottleneck.
-
-After one `npx agentlore init`, Claude Code hooks capture learnings in the background and open or refresh a draft pull request on their own. Merging is the approval. Every developer's agent picks up the merged rules in its next session. Nothing else changes in your workflow.
+Coding agents keep their memory per user and per machine. Claude Code's auto memory, for example, is [not shared across machines](https://code.claude.com/docs/en/memory). agentlore collects those learnings on each developer's machine, proposes them to the team in a draft pull request, and after the merge writes them into the files each agent reads: CLAUDE.md, AGENTS.md, Copilot instructions, and Cursor and Windsurf rules. Git is the only shared storage. There is no server and no account.
 
 ## How it works
 
 1. **Your agent learns something.** You correct Claude Code ("migrations need a down step") and it saves a memory, or you add a local Cursor rule.
-2. **agentlore captures it privately and scrubs it.** When the session ends, a hook copies new learnings into a private inbox on your machine, after removing secrets, emails and home paths.
-3. **It opens a draft PR.** At most once a day by default, agentlore pushes a branch with one rule file per learning and opens (or updates) a draft pull request. Your working tree and current branch are never touched.
-4. **The team merges.** Reviewers edit, reject or merge the rules like any other change. Merging is the approval.
-5. **Every agent loads it.** The merged rules are compiled into CLAUDE.md, AGENTS.md and the Cursor, Copilot and Windsurf rule files, which each agent reads at the start of its next session after a pull.
+2. **agentlore captures it on your machine.** When a Claude Code session ends, a hook copies new learnings into a private inbox under `~/.agentlore`. It scrubs secrets, emails and home paths first, and drops any learning in which it found a secret or an email.
+3. **It opens a draft pull request.** At most once a day, agentlore pushes a branch with one file per learning under `.agentlore/` and opens or updates your draft pull request. Your working tree and current branch are not touched.
+4. **The team reviews it.** Reviewers edit or delete files in the pull request, or merge it. Merging is the approval, for rules and decisions alike.
+5. **Every agent reads it.** After the merge, the agentlore workflow regenerates the instruction files and opens one pull request with them. Until that one merges, Claude Code sessions get the new rules from the SessionStart hook.
 
-When a second developer's agent learns the same thing, the existing rule's `seen` count goes up instead of a duplicate being added. [docs/how-it-works.md](docs/how-it-works.md) has the details and a diagram.
+When a second developer's agent learns the same thing, the existing rule gets their name and its `seen` count goes up. "The same" means the same text, at least 80% word overlap, or a near-identical title. A paraphrase in other words becomes a new rule; `lint` and `prune` report near-duplicates.
+
+[How it works](https://github.com/samuelsramko/agentlore/blob/main/docs/how-it-works.md) has the details and a diagram.
 
 ## Quickstart
 
-Requirements: Node.js 18 or later, git, and the GitHub CLI (`gh`) for opening pull requests. Without `gh`, agentlore pushes the branch and prints the compare URL.
+You need Node.js 18 or later, git, a GitHub repository, and the GitHub CLI (`gh`, logged in) on each developer's machine for the automatic pull requests.
 
-Run it from a clean working tree, then commit what it created:
+From a clean working tree:
 
 ```sh
+npm i -D agentlore          # optional: faster hooks, see below
 npx agentlore init
+git switch -c set-up-agentlore
 git add -A
 git commit -m "Set up agentlore"
-git push
+git push -u origin set-up-agentlore
+gh pr create --fill
 ```
 
-That is the whole setup. Teammates get the hooks through the committed `.claude/settings.json` when they pull; nobody needs to run agentlore again. `init` detects which agents the repo already uses and writes only their files. `init --import` also turns the bullet points in an existing CLAUDE.md or AGENTS.md into rule files; `--no-hooks` and `--no-ci` skip those parts.
+Merge that pull request. Teammates get the hooks from the committed `.claude/settings.json` when they pull; nobody else has to run agentlore. Until `.agentlore/` is on the default branch, the hooks capture learnings but open no pull requests.
 
-## What it writes where
+`init` finds which agents the repository already uses and writes only their files. `init --import` turns the bullet points of an existing CLAUDE.md or AGENTS.md into rules; add `--remove-originals` to delete the imported lines. `--no-hooks` and `--no-ci` skip those parts. See [init](https://github.com/samuelsramko/agentlore/blob/main/docs/init.md).
 
-| Path | Contents | Committed |
-|---|---|---|
-| `.agentlore/config.json` | Team settings (see [Configuration](#configuration)) | yes |
-| `.agentlore/rules/<id>.md` | One rule per file: a short imperative body plus front matter (`status`, `scope`, `seen`, `authors`, `origin`, `expires`, `refs`) | yes |
-| `.agentlore/decisions/<NNNN>-<slug>.md` | ADR-style decisions; each accepted one compiles to a single line that points at the file | yes |
-| `CLAUDE.md`, `AGENTS.md`, `.github/copilot-instructions.md` | A generated block between `<!-- agentlore:begin -->` and `<!-- agentlore:end -->`. Everything outside the markers is left as it is | yes |
-| `.cursor/rules/agentlore*.mdc`, `.windsurf/rules/agentlore.md` | Whole files owned by agentlore; scoped rules get their own Cursor file with `globs` | yes |
-| `.claude/settings.json` | A SessionStart and a SessionEnd hook, merged into your existing settings | yes |
-| `.github/workflows/agentlore.yml` | The CI check ([docs/ci.md](docs/ci.md)) | yes |
-| `~/.agentlore/state/<repo>/` | Your private inbox, run state and a log without learning text (folder 700, files 600) | never |
+### The GitHub setting the workflow needs
 
-[examples/.agentlore/](examples/.agentlore/) has three rules and a decision. Compiled, they become this block, which is what every agent reads:
+After each merge that changes `.agentlore/`, the workflow's `compile` job opens a pull request with the regenerated instruction files. GitHub allows that only after one of these:
 
-```markdown
-# Team context
-Rules and decisions this team agreed on. Follow them; if one blocks your task or looks wrong, say so and propose a change to .agentlore/ instead of working around it.
+- Under Settings > Actions > General > Workflow permissions, turn on "Allow GitHub Actions to create and approve pull requests".
+- Or add a repository secret `AGENTLORE_TOKEN`: a fine-grained token with read and write access to contents and pull requests. Use the secret if your branch rules require status checks, because pull requests opened with the default token start no workflows.
 
-## Rules
-- Use pnpm, not npm. Use pnpm for every install and script. The lockfile is pnpm-lock.yaml; never commit package-lock.json.
-- (db/migrations/**) Migrations need a down step. Every migration in db/migrations must have a down step that reverses it. CI runs down, then up, on a copy of the schema.
-- (src/payments/**) Amounts are integers in minor units. Store and pass money as integer minor units (cents) with a currency code. Never use floats for amounts; convert only when formatting for display.
+Without either, the job pushes the branch `agentlore/compile`, fails, and says which setting is missing. You can open that pull request by hand. See [CI](https://github.com/samuelsramko/agentlore/blob/main/docs/ci.md).
 
-## Decisions
-- 0001 Payments go through the ledger service: All writes to balances go through services/ledger. (.agentlore/decisions/0001-payments-go-through-the-ledger-service.md)
-```
+### Faster hooks
 
-## Where learnings come from
+The hooks run at every Claude Code session start and end. By default they run `npx -y agentlore@<version>`, which takes a few hundred milliseconds even when npm has the package cached. If `agentlore` is in your `package.json` when you run `init` (`npm i -D agentlore`), the hooks run `node_modules/.bin/agentlore` instead, in about 50 ms, and fall back to `npx` in a clone without `node_modules`. Run `npx agentlore init` again after you add or remove the dependency.
 
-| Source | Reads | Becomes a candidate |
-|---|---|---|
-| `claude-memory` | Claude Code auto memory for this repo (`~/.claude/projects/<project>/memory/`) | `feedback` and `project` memories, and untyped ones. `user` and `reference` memories are skipped |
-| `claude-local` | `CLAUDE.local.md`; `~/.claude/CLAUDE.md` only with `includeUserLevel` | Bullets and short paragraphs not already in the team block |
-| `codex` | `~/.codex/memories/`; `~/.codex/AGENTS.md` only with `includeUserLevel` | The same |
-| `cursor-local` | `.cursor/rules/*.mdc` files that are untracked or modified and not written by agentlore | Rule bodies |
-| `transcript` | The session transcript, only if `capture.transcripts` is on (off by default) | Durable, team-relevant learnings extracted by your local `claude` CLI, then scrubbed |
+## What leaves your machine
 
-Capture only rereads files that changed, drops anything the team already has (same text, or at least 80% word overlap), and drops candidates that are empty, over 600 characters or mostly redacted.
+- **The inbox stays local.** Capture writes to `~/.agentlore/state/` (folder mode 700, files 600). Its log has counts and errors, never learning text.
+- **The pull request.** Promote pushes a branch with rule and decision files to your `origin` and opens the pull request with `gh`, under your git name. Each item is scrubbed again before it is written. `npx agentlore promote --dry-run --verbose` prints the exact text first.
+- **What capture reads.** By default: Claude Code auto memory for this repository (memories of type `feedback` and `project`, and untyped ones; never `user` or `reference`), Codex memories whose working folder is in this repository, and Cursor rules in `.cursor/rules/` that are not committed. It reads `CLAUDE.local.md` only when the team adds `claude-local` to `capture.sources`, and skips first-person lines there ("ask me before ..."). Session transcripts and user-level files such as `~/.claude/CLAUDE.md` need the team config and your own opt-in on your machine. See [capture](https://github.com/samuelsramko/agentlore/blob/main/docs/capture.md).
+- **What the scrubber catches.** Private keys, known token formats, JWTs, connection strings, URLs with credentials, `password=`-style assignments and long random-looking strings become `[redacted]`; emails become `[email]`; home paths become `~`. A learning with a secret or an email is dropped, not shared. The scrubber matches patterns, so it misses secrets written in prose ("the staging password is ...") or passed as command-line flags (`mysql -p...`), and formats it does not know. Review the pull request like any other diff.
+- **Network.** `git fetch` and `git push` to your remote, `gh` calls to GitHub, and `npx`, which downloads the pinned agentlore version from npm when it is not cached. With transcript capture on (off by default), scrubbed turns of the session go to your local `claude` CLI, which sends them to the model as your session did. agentlore has no telemetry and no runtime dependencies.
+- **Hooks run as you.** They have your user's permissions, pin an exact version, always exit 0 and never block a session. A change to the hook command in `.claude/settings.json` runs on every developer's machine, so review it like code.
 
-## Privacy and security
+In CI, `agentlore lint` checks every pull request that touches `.agentlore/`. It fails on values the scrubber recognizes, on common prompt-injection patterns ("ignore previous instructions", hidden Unicode, `curl ... | sh`) and on schema errors. It is a pattern check: an instruction that is harmful but plainly worded passes it. Review is the gate. Add `.agentlore/` to CODEOWNERS to choose who approves. [SECURITY.md](https://github.com/samuelsramko/agentlore/blob/main/SECURITY.md) has the threat model.
 
-- **Local first.** Capture reads files on your machine and writes to a private inbox under `~/.agentlore`. The only thing that leaves your machine is the branch you push to your own git remote for the pull request.
-- **Scrubbed before it leaves.** Private keys, known token formats (`sk-`, `sk-ant-`, `ghp_`, `github_pat_`, `AKIA`, `xox*-`, `glpat-`, `npm_` and others), JWTs, connection strings, URLs with credentials, `password=`-style assignments and high-entropy strings become `[redacted]`. Emails become `[email]` and home paths become `~`.
-- **Personal memories stay personal.** Claude memories of type `user` and `reference` are never captured. User-level files are read only if the team config allows `capture.includeUserLevel` and you opt in on your own machine.
-- **No server, no account, no telemetry.** agentlore runs `git`, `gh` and, only with transcript capture on, your local `claude` CLI. It has no runtime dependencies.
-- **Review is the gate.** Nothing reaches the team without a merged pull request. Add `.agentlore/` to CODEOWNERS to decide who approves rules.
-- **Lint against poisoning.** Shared memory can be poisoned: Cisco [showed a persistent memory compromise in Claude Code](https://blogs.cisco.com/ai/identifying-and-remediating-a-persistent-memory-compromise-in-claude-code) in April 2026. `agentlore lint` fails on prompt-injection patterns ("ignore previous instructions", hidden or bidirectional Unicode, long base64 blobs, fetch-and-run instructions, `curl | sh`) and on secrets, and the CI check runs it on every pull request that touches `.agentlore/`.
-- **Small context.** An ETH Zurich study found that [context files raise inference cost by over 20% and do not generally improve task success](https://arxiv.org/abs/2602.11988), and Anthropic recommends keeping each CLAUDE.md [under 200 lines](https://code.claude.com/docs/en/memory). agentlore enforces a line budget (`budget.maxLines`, default 200): compile warns and lint fails when the block is over it.
-- **Hooks run as you.** The hooks run with your user's permissions, use a pinned version (`npx -y agentlore@<version>`), always exit 0 and never block a session.
+## Pause, resume, uninstall
 
-[SECURITY.md](SECURITY.md) has the threat model and how to report a vulnerability.
-
-## Configuration
-
-`.agentlore/config.json` is merged over these defaults, so it only needs the keys you change:
-
-```json
-{
-  "version": 1,
-  "targets": ["claude", "agents"],
-  "budget": { "maxLines": 200 },
-  "capture": {
-    "sources": ["claude-memory", "claude-local", "codex", "cursor-local"],
-    "transcripts": false,
-    "includeUserLevel": false
-  },
-  "promote": {
-    "auto": true,
-    "minIntervalHours": 24,
-    "base": "main",
-    "branchPrefix": "agentlore/",
-    "draft": true,
-    "labels": ["agentlore"],
-    "maxPerPr": 15
-  },
-  "prune": { "expireDays": 180 },
-  "hooks": { "gitPostCommit": false }
-}
-```
-
-- `targets`: any of `claude`, `agents`, `cursor`, `copilot`, `windsurf`.
-- `budget.maxLines`: the most lines the compiled block may have.
-- `capture`: which sources to read, whether to extract from transcripts with the local `claude` CLI, and whether to read user-level instruction files. `transcripts` and `includeUserLevel` touch private data, so this shared file only allows them: each developer also opts in on their own machine, in `~/.agentlore/config.json` (`{ "capture": { "transcripts": true } }`) or with `AGENTLORE_TRANSCRIPTS=1` / `AGENTLORE_INCLUDE_USER_LEVEL=1`. See [docs/capture.md](docs/capture.md#private-data-needs-your-own-opt-in).
-- `promote`: whether the background run opens pull requests, how often at most, against which base branch, the branch prefix, draft flag and labels it uses, and how many learnings one pull request holds at most (`maxPerPr`; the rest wait for the next one).
-- `prune.expireDays`: rules older than this, seen by only one developer and without `refs`, are reported for review.
-- `hooks.gitPostCommit`: also run the background capture after each git commit, for agents without session hooks.
+- **For yourself:** `npx agentlore pause` stops the background capture and pull requests for you in this repository. Your agent still gets the team context. `npx agentlore resume` turns them back on. `AGENTLORE_AUTO=0` in your environment also pauses.
+- **For the team:** set `"promote": { "auto": false }` in `.agentlore/config.json`. Capture keeps filling each developer's inbox, and `npx agentlore promote` still works by hand.
+- **Uninstall:** `npx agentlore uninstall` removes the hooks from `.claude/settings.json`, the workflow (unless you edited it), the generated blocks and files, and the git post-commit hook. Your rules in `.agentlore/` stay; `--purge` removes them and your local inbox too. `--dry-run` lists the changes first. Commit the result.
 
 ## Commands
 
-You rarely need these after `init`; the hooks run capture and promote for you.
+After `init` you rarely need these; the hooks run capture and promote. Every command takes `--help`, `--json`, `--quiet` and `--cwd <dir>`. Exit codes: 0 ok, 1 findings or a failed check, 2 usage or environment error.
 
 | Command | What it does |
 |---|---|
-| `agentlore init` | Set up `.agentlore/`, the hooks and CI in this repo. Idempotent. [docs/init.md](docs/init.md) |
-| `agentlore compile [--check]` | Write the team block into every target; `--check` only reports files that are out of date. [docs/compile.md](docs/compile.md) |
-| `agentlore capture` | Collect local learnings into your private inbox. [docs/capture.md](docs/capture.md) |
-| `agentlore promote [--dry-run]` | Open or update a draft pull request with your learnings. [docs/promote.md](docs/promote.md) |
-| `agentlore drift` | Compare what your agent loads with the team context: stale blocks, local rules that contradict team rules, pending learnings, expired rules. [docs/drift.md](docs/drift.md) |
-| `agentlore lint [--strict]` | Check rules for schema, size budget, secrets, prompt injection, conflicts, duplicates and stale refs. [docs/lint.md](docs/lint.md) |
-| `agentlore prune [--write] [--issue]` | Report expired, stale and duplicate rules; `--write` removes them through a pull request. [docs/prune.md](docs/prune.md) |
-| `agentlore status` | Show the inbox, the last background run and open agentlore pull requests |
-| `agentlore hook <event>` | Entry point for the Claude Code hooks. [docs/hooks.md](docs/hooks.md) |
+| `agentlore init` | Set up `.agentlore/`, the hooks and the workflow. Safe to run again. |
+| `agentlore compile [--check]` | Write the team block into every target file; `--check` only reports. |
+| `agentlore capture` | Collect local learnings into your private inbox. |
+| `agentlore promote [--dry-run] [--verbose]` | Open or update your draft pull request. |
+| `agentlore status` | Inbox, last run, your last agentlore pull request, and why auto-promote is not running. |
+| `agentlore drift` | Compare what your agent loads with the team context. |
+| `agentlore lint [--strict]` | Check rules: schema, size, secrets, prompt-injection patterns, conflicts, duplicates. |
+| `agentlore prune` | Report expired, stale and duplicate rules; remove them through a pull request. |
+| `agentlore pause`, `resume` | Stop or restart the background runs for you in this repository. |
+| `agentlore uninstall` | Remove the hooks, the workflow and the generated blocks. |
 
-Global flags: `--json`, `--quiet`, `--cwd <dir>`, `--help`, `--version`. Exit codes: 0 ok, 1 findings or a failed check, 2 usage or environment error.
+Each command has a page in [docs/](https://github.com/samuelsramko/agentlore/blob/main/docs/README.md).
 
-## CI
+## Limits
 
-The GitHub Action in [`action/`](action/) has two modes. `check` runs `agentlore lint` and `agentlore compile --check` on pull requests that touch `.agentlore/` or the generated files. `review` runs `agentlore prune --issue` on a weekly schedule and keeps one issue, "agentlore: weekly context review", up to date. `init` installs a workflow that uses both; [docs/ci.md](docs/ci.md) shows it.
-
-## How it differs from other tools
-
-- **Vendor memory.** Claude Code, Codex, Cursor and Windsurf keep agent memory per user or per machine. GitHub [Copilot Memory](https://docs.github.com/en/copilot/concepts/agents/copilot-memory) is the shared one: Copilot stores repository facts it infers, validates them against the code, and deletes them after 90 days by default, without a team review step. As of December 2026, none of these offers a flow where one developer's agent proposes a learning, a person approves it, and it becomes a rule for everyone.
-- **Ruler, rulesync and dotagents.** These sync one set of rule files into each agent's format. agentlore writes several formats too; what it adds is capturing learnings from agents' local memory, provenance for each rule (`origin`, `authors`, `seen`), review of every change through a pull request, and staleness checks (`expires`, `refs`, `prune`). If you only need format sync, those tools do that job. agentlore writes only between its markers and in its own files, so content outside them stays as it is.
+- The automatic loop starts from Claude Code hooks. Without Claude Code, run `agentlore capture` and `agentlore promote` yourself, or set `hooks.gitPostCommit` to run them after each commit.
+- Automatic pull requests need GitHub and `gh` on each developer's machine. Without `gh`, learnings wait in the inbox and `agentlore status` says why; a manual `agentlore promote` pushes the branch and prints a compare URL. On other git hosts, run `agentlore compile` after merges and commit the result.
+- Until the pull request with the regenerated files merges, only Claude Code sessions see newly merged rules (through the SessionStart hook). Codex, Cursor and Copilot read the files on disk.
+- Two pull requests open at the same time can each add a decision with the same number. Both merge cleanly; `lint` then reports the clash and names the next free number to rename one file to.
+- Two developers whose agents confirm the same rule at the same time both change its `seen` and `authors` lines, so the second pull request has a merge conflict in that rule file. Resolve it by keeping both names and setting `seen` to the number of authors.
+- Matching the same learning across developers compares words and titles, not meaning.
+- The scrubber, `lint` and the conflict check are heuristics: they match patterns, catch common cases and miss others. Pull request review is the backstop.
+- The first capture on a machine reads Claude memories from the last 30 days only (`capture.backfillDays`).
+- Tested on Linux (Node.js 18, 20 and 22) and macOS. Windows is not tested.
 
 ## FAQ
 
 **Does it send my code anywhere?**
-No. agentlore has no server and no telemetry. It reads local files, keeps a private inbox, pushes a branch to your own git remote and opens the pull request with `gh`. The hooks start it through `npx`, which downloads the pinned version from npm once and then uses its cache. If you turn on `capture.transcripts` (off by default), the session transcript is passed to your local `claude` CLI, which sends it to the model the same way your session did.
+No. It reads local files, keeps a private inbox, pushes a branch to your own remote and opens the pull request with `gh`. There is no agentlore server.
+
+**What was the message about a pull request at the start of my session?**
+After a background run opens or updates your pull request, the next Claude Code session shows a one-time note with its link. Run `npx agentlore promote --dry-run --verbose` to see what the next one would contain, or `npx agentlore pause` to stop.
+
+**How do I change a rule?**
+Edit or delete its file in `.agentlore/` in a pull request, also in an agentlore pull request. Nothing needs to be run. Don't edit the block between the agentlore markers in CLAUDE.md; the workflow regenerates it, and the check fails on hand edits.
 
 **We only use Cursor or Codex. Does it work?**
-Yes, with one difference. Compile writes AGENTS.md (read by Codex and other agents) and `.cursor/rules/`, and capture reads Codex memories and local Cursor rules. The automatic background run is started by Claude Code hooks, so without Claude Code, run `agentlore capture` and `agentlore promote` yourself or turn on `hooks.gitPostCommit` ([docs/hooks.md](docs/hooks.md)).
+Partly. Compile writes AGENTS.md and `.cursor/rules/`, and capture reads Codex memories and local Cursor rules. The automatic run starts from Claude Code hooks, so run `agentlore capture` and `agentlore promote` yourself or set `hooks.gitPostCommit`.
 
 **Does it work in a monorepo?**
-Yes. There is one `.agentlore/` per repository. Give a rule a `scope` such as `["services/payments/**"]`: CLAUDE.md and AGENTS.md list it with its path, and Cursor gets a separate rule file with matching `globs`. All rules share one line budget, so keep scoped rules short.
+Yes. There is one `.agentlore/` per repository. Give a rule a `scope` such as `["services/payments/**"]`. CLAUDE.md and AGENTS.md list it with its path, and Cursor gets a separate rule file with matching `globs`. All rules share one line budget (`budget.maxLines`, default 200).
 
-**How do I pause or uninstall it?**
-- Stop automatic pull requests for the team: set `"promote": { "auto": false }` in `.agentlore/config.json`. Capture keeps running and `agentlore promote` still works by hand.
-- Pause it on your machine only: set `"disableAllHooks": true` in `.claude/settings.local.json`. This turns off every Claude Code hook in that project for you, not only agentlore's.
-- Uninstall: remove the two agentlore hook entries from `.claude/settings.json`, delete `.github/workflows/agentlore.yml`, the agentlore files in `.cursor/rules/` and `.windsurf/rules/`, and the block between the markers in CLAUDE.md, AGENTS.md and `.github/copilot-instructions.md`. Keep or delete `.agentlore/`. Each developer can then delete `~/.agentlore/state/` for the repo.
+**How is this different from tools that sync one rule file into every agent's format?**
+agentlore writes several formats too, but its job is the loop around them: capture from each developer's agent memory, review in a pull request, provenance for each rule (`origin`, `authors`, `seen`), and expiry. If you only need format sync, a sync tool is simpler.
 
 ## Contributing and license
 
-Bug reports and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+Bug reports and pull requests are welcome; see [CONTRIBUTING.md](https://github.com/samuelsramko/agentlore/blob/main/CONTRIBUTING.md). Changes are listed in [CHANGELOG.md](https://github.com/samuelsramko/agentlore/blob/main/CHANGELOG.md).
 
-agentlore is licensed under the [Apache License 2.0](LICENSE).
+agentlore is licensed under the [Apache License 2.0](https://github.com/samuelsramko/agentlore/blob/main/LICENSE).

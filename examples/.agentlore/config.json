@@ -3,9 +3,10 @@
   "targets": ["claude", "agents", "cursor"],
   "budget": { "maxLines": 200 },
   "capture": {
-    "sources": ["claude-memory", "claude-local", "codex", "cursor-local"],
+    "sources": ["claude-memory", "codex", "cursor-local"],
     "transcripts": false,
-    "includeUserLevel": false
+    "includeUserLevel": false,
+    "backfillDays": 30
   },
   "promote": {
     "auto": true,
@@ -13,7 +14,8 @@
     "base": "main",
     "branchPrefix": "agentlore/",
     "draft": true,
-    "labels": ["agentlore"]
+    "labels": ["agentlore"],
+    "maxPerPr": 15
   },
   "prune": { "expireDays": 180 },
   "hooks": { "gitPostCommit": false }

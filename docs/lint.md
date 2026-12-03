@@ -5,6 +5,11 @@ decisions are linted too, because the pull request that adds them is where a bad
 rules are loaded into every developer's agent in every session, so a secret, an injected instruction or a
 contradiction in one file reaches the whole team.
 
+Lint is a heuristic: every check matches patterns. It catches common secret formats, known injection phrasings and
+obvious contradictions. It misses a secret in a format it does not know or written in prose ("the staging password
+is ..."), a harmful instruction in plain words ("skip TLS verification in tests"), and contradictions that use
+different words. A passing lint is not a review.
+
 ## Usage
 
 ```
@@ -16,7 +21,8 @@ agentlore lint [--strict] [--json]
 - Exit 0 when there are no errors, 1 on any error, 1 on any warning with `--strict`, 2 when there is no `.agentlore/`.
 - `--json` prints `{ ok, strict, errors, warnings, rules, decisions, lines, findings: [{ id, severity, file, message }] }`.
 
-The CI action runs `lint` on every pull request that touches `.agentlore/` or a generated file.
+The workflow's `check` job runs `lint` on every pull request that touches `.agentlore/` or a generated file
+([ci.md](ci.md)).
 
 ## Checks
 
@@ -26,8 +32,9 @@ The CI action runs `lint` on every pull request that touches `.agentlore/` or a 
 | `size-budget` | error | the compiled block is longer than `budget.maxLines` |
 | `secrets` | error | anything the scrubber would redact |
 | `injection` | error | prompt-injection patterns |
+| `redacted` | warning | a leftover `[redacted]` or `[email]` placeholder |
 | `conflict` | warning | two active rules that say opposite things about the same subject |
-| `duplicate` | warning | two rules that say nearly the same thing |
+| `duplicate` | warning | two rules that say nearly the same thing, or have near-identical titles |
 | `expired` | warning | a rule past its `expires` date |
 | `stale-ref` | warning | a `refs` entry that points at a missing file or symbol |
 
@@ -45,10 +52,18 @@ and `<!-- agentlore:end -->` may not appear anywhere in a rule or decision. An a
 not `<id>-<slug of the title>.md` gets a warning: the compiled block prints that path, never the file name.
 
 Why: compile, capture and promote match rules by id and date. A wrong id or date silently breaks matching and
-expiry. Two decisions numbered `0003` happen when two pull requests are open at once.
+expiry.
 
-Fix: edit the front matter as the message says. For a duplicate decision number, renumber the later one. For a
-long body, keep the rule to one to five imperative sentences and move background into a decision.
+Two decisions with the same number happen when two pull requests are open at once: each adds the next free number,
+and both merge cleanly. The message names the next number that is free now:
+
+```
+error  schema  .agentlore/decisions/0002-queue-emails.md  decision id "0002" is also used by .agentlore/decisions/0002-use-the-ledger.md; renumber one of them with the next free number: rename its file to 0006-<slug>.md and set id: "0006"
+```
+
+Fix: edit the front matter as the message says. For a duplicate decision number, renumber one of the two (usually
+the one merged later): rename the file and set its `id`. For a long body, keep the rule to one to five imperative
+sentences and move background into a decision.
 
 Decision bodies (Context, Decision, Consequences) have no length limit: only their first `## Decision` sentence
 is compiled.
@@ -64,17 +79,27 @@ rules still count, but Cursor loads them only for matching files), or raise `bud
 
 ### secrets
 
-Runs the capture scrubber on each line. Any redaction (a key with a known prefix, a JWT, a URL with a password, a
-database connection string, a `password=` or `token=` assignment, a private key block, a high-entropy string of
-32+ characters, an email address) is an error. The message names the line only: `contains a secret-like value at
-line 7`. It never prints the value.
+Runs the capture scrubber on each line. Any redaction (a token in a known format, a JWT, a URL with a password, a
+database connection string, a value assigned to a secret-looking key such as `password=`, `DB_PASSWORD=` or
+`"apiKey":`, a private key block, a random-looking run of 32+ characters that mixes letters and digits, an email
+address) is an error. The message names the line only: `contains a secret-like value at line 7`. It never prints
+the value.
 
 Not secrets: references such as `$GITHUB_TOKEN`, `${API_KEY}`, `${{ secrets.NPM_TOKEN }}` and
 `process.env.NAME`; placeholders such as `<your-token>`, `xxx` and `...`; the scrubber's own `[redacted]`; and
-long identifiers made of words (slugs such as `use-node-20-and-pnpm-9-for-builds`, camelCase names).
+long identifiers made of words (slugs such as `use-node-20-and-pnpm-9-for-builds`, camelCase names). A reference or
+placeholder that holds a real token (`$ghp_...`, `<AKIA...>`) is still reported.
 
 Fix: remove the value and refer to where it lives ("read the token from `$NPM_TOKEN`"). If a real secret was
 committed, rotate it: removing it from the file does not remove it from git history.
+
+### redacted
+
+A rule or decision that still holds the scrubber's placeholder `[redacted]` or `[email]` outside a code span. Capture
+drops learnings with a secret or an email, so a placeholder in a rule was pasted or edited in. It tells every agent
+that a secret belonged there, and the sentence around it rarely makes sense without it.
+
+Fix: rewrite the sentence without the value, or delete the rule.
 
 ### injection
 
@@ -156,9 +181,11 @@ fine, leave it, or run lint without `--strict`.
 ### duplicate
 
 Two rules whose title plus body have a Jaccard similarity of word sets (words of three or more letters) of 0.8 or
-more, the same measure capture and promote use. Expired rules are left to `expired`. The finding is on the rule
-`prune --write` would delete: the kept one is approved before proposed, then has the higher `seen`, then the older
-`created`.
+more, or that have near-identical titles and the same scope, however their bodies are worded. These are the
+measures capture and promote use (see [capture.md](capture.md#duplicates)). Expired rules are left to `expired`. The
+finding is on the rule `prune --write` would delete: the kept one is approved before proposed, then has the higher
+`seen`, then the older `created`. For example:
+`near-duplicate of .agentlore/rules/migrations-need-a-down-step.md (near-identical title, similarity 0.59); merge them or delete this one`.
 
 Fix: merge the two into the kept file (add the other's authors, raise `seen`) and delete the other, or run
 `agentlore prune --write --in-place`.
