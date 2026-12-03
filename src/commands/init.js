@@ -449,6 +449,10 @@ export async function run(args, ctx) {
   // repository allows it (see compile --pr).
   if (created.includes(WORKFLOW)) ctx.out(CI_SETTING_LINE)
   const base = String(config.promote?.base || DEFAULTS.promote.base)
-  ctx.out(`next: commit these files on a branch and open a pull request into ${base}; once it merges, the rest is automatic`)
+  // Without the workflow nothing regenerates the instruction files after a merge, so "automatic" would be untrue.
+  const after = existsSync(join(root, WORKFLOW))
+    ? 'once it merges, the rest is automatic'
+    : 'there is no CI workflow, so after merges that change .agentlore/ run npx agentlore compile and commit'
+  ctx.out(`next: commit these files on a branch and open a pull request into ${base}; ${after}`)
   return 0
 }

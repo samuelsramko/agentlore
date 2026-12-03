@@ -37,6 +37,8 @@ next: commit these files on a branch and open a pull request into main; once it 
 
 The two pull request lines appear on a fresh setup with the hooks and auto-promote on. The `CI:` line appears when init
 creates the workflow (see [ci.md](ci.md#the-github-setting)). With `--import`, a line says how many rules it imported.
+Without the workflow (`--no-ci`, or an origin on another host) the last line ends with "there is no CI workflow, so after
+merges that change .agentlore/ run npx agentlore compile and commit" instead of "the rest is automatic".
 
 Warnings go to stderr:
 

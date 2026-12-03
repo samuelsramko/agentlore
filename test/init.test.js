@@ -105,7 +105,11 @@ test('init names the GitHub setting the compile job needs only when it adds the 
   assert.equal(ci(cliEnv(repo(), { PATH: pathWith(true) }, 'init', '--no-ci')), 0)
   const lab = repo()
   git(lab, 'remote', 'add', 'origin', 'git@gitlab.com:team/app.git')
-  assert.equal(ci(cliEnv(lab, { PATH: pathWith(true) }, 'init')), 0)
+  const labInit = cliEnv(lab, { PATH: pathWith(true) }, 'init')
+  assert.equal(ci(labInit), 0)
+  // without the workflow nothing regenerates the files after a merge, so init doesn't promise "automatic"
+  assert.doesNotMatch(labInit.stdout, /the rest is automatic/)
+  assert.match(labInit.stdout, /no CI workflow, so after merges that change \.agentlore\/ run npx agentlore compile and commit/)
   // the worst case stays within 7 lines: claude added to targets, --import, the PR lines and the CI line
   const most = cliEnv(repo({ 'AGENTS.md': '# Agents\n\n- Use pnpm, not npm. The lockfile is pnpm-lock.yaml.\n' }), { PATH: pathWith(true) }, 'init', '--import')
   assert.equal(most.code, 0, most.stderr)
