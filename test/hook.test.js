@@ -164,7 +164,9 @@ test('drift conflicts from conflictsForSession go into additionalContext, next t
   assert.equal(await sessionStart(root, { loadDrift: async () => { throw new Error('missing') } }), '')
   assert.equal(await sessionStart(root, { loadDrift: async () => ({ run: async () => 2 }) }), '') // no conflictsForSession export
   assert.equal(await sessionStart(root, { loadDrift: drift(() => { throw new Error('boom') }) }), '')
-  const late = drift(() => new Promise((r) => setTimeout(() => r(['late']), 2000).unref()))
+  // ref'd on purpose: the deadline timer in driftConflicts is unref'd, and node:test (18-22) cancels the file
+  // when nothing keeps the event loop alive while a test awaits
+  const late = drift(() => new Promise((r) => setTimeout(() => r(['late']), 2000)))
   assert.equal(await sessionStart(root, { deadline: Date.now() + 100, loadDrift: late }), '')
 })
 
