@@ -56,6 +56,13 @@ Every target renders the same model. It contains the approved, unexpired rules (
 scoped rules sorted by scope and id), followed by the accepted decisions in number order. Proposed rules, expired rules
 and decisions that are not accepted are left out.
 
+Rendering is defensive, because every developer's agent loads the result. Each title, body and summary becomes one
+line: newlines are collapsed, control, bidi, zero-width and other hidden characters are removed, and `<!--` / `-->`
+are broken up (`<! --`, `-- >`) so rule text can never open or close the block. Only scope entries that are plain
+globs are rendered (see [lint.md](lint.md#schema)); a rule with no valid scope left is not rendered at all. A
+decision is printed as `NNNN Title: first sentence of ## Decision (.agentlore/decisions/NNNN-<slug of the title>.md)`:
+the path is built from its number and title, never copied from the file name.
+
 | Target | File | How |
 |---|---|---|
 | `claude` | `CLAUDE.md` | block between the markers |
@@ -73,8 +80,11 @@ The block sits between these lines:
 <!-- agentlore:end -->
 ```
 
-Everything outside the markers is kept byte for byte. If a file has no block yet, the block is appended. If the file
-does not exist, it is created with only the block. Whole-file targets belong to agentlore. compile deletes stale
+Everything outside the markers is kept byte for byte. The block runs from the first line that is exactly the begin
+marker to the last line after it that is exactly the end marker; a marker inside a line or inside a fenced code block
+is not a boundary, so a file damaged by an older version that cut the block at a marker in rule text is repaired by the
+next compile, and documentation that quotes the markers is left alone. If a file
+has no block yet, the block is appended. If the file does not exist, it is created with only the block. Whole-file targets belong to agentlore. compile deletes stale
 `agentlore-*.mdc` files and leaves other files in `.cursor/rules/` alone.
 
 compile is deterministic, so running it twice changes nothing. It depends only on `.agentlore/` and the current date,

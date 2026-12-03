@@ -3,10 +3,13 @@
 // and team rules that are expired or stale. See SPEC.md "Drift" and docs/drift.md.
 //
 // conflictsForSession(root, config) is the fast path for the SessionStart hook: no git, no compile, no state
-// dir, never throws, at most 3 short strings.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+// dir, never throws, at most 3 short strings, a time budget of 700 ms. Local files are untrusted (a tracked
+// .cursor/rules file comes from anyone's pull request), so reads are capped and nothing from them, not even a file
+// name, reaches the agent's context: only a fixed description of the source and the title of a team rule that
+// passes the injection check.
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { BEGIN, END, NOTE, compile } from '../compile.js'
+import { BEGIN, END, NOTE, compile, inline } from '../compile.js'
 import { listCandidates, loadState } from '../inbox.js'
 import { isActiveRule, loadRules } from '../model.js'
 import { claudeDir, claudeMemoryDir, ctxDir, tildify } from '../paths.js'
@@ -15,28 +18,67 @@ import { today } from '../util.js'
 import { contradiction, ruleText, statements } from '../checks/conflict.js'
 import { isExpired } from '../checks/expired.js'
 import { liveDocs, loadDocs, plural } from '../checks/index.js'
+import { checkInjection, scanInjection } from '../checks/injection.js'
 import { staleRefs } from '../checks/stale.js'
 
 export const EXCERPT_CHARS = 60
-const MAX_BYTES = 256 * 1024
+/** Bytes read from one local file, and from all of them together. */
+export const MAX_FILE_BYTES = 64 * 1024
+export const MAX_TOTAL_BYTES = 512 * 1024
+/** Time budget of conflictsForSession, in milliseconds. */
+export const SESSION_BUDGET_MS = 700
 
 /**
  * @typedef {{ label: string, kind: 'claude-local'|'claude-user'|'cursor-local'|'claude-memory', text: string }} LocalSource
  * @typedef {{ source: string, kind: string, line: number, excerpt: string, rule: string, ruleFile: string, ruleTitle: string, terms: string[] }} Conflict
  */
 
-/** @param {string} file */
-function readSmall(file) {
+/**
+ * At most `max` bytes of a regular file ('' on any problem). When the file is longer, the cut-off last line is
+ * dropped.
+ * @param {string} file @param {number} [max]
+ */
+export function readCapped(file, max = MAX_FILE_BYTES) {
+  /** @type {number|undefined} */
+  let fd
   try {
     const st = statSync(file)
-    if (!st.isFile() || st.size > MAX_BYTES) return ''
-    return readFileSync(file, 'utf8')
-  } catch { return '' }
+    if (!st.isFile() || max <= 0) return ''
+    const n = Math.min(st.size, max)
+    const buf = Buffer.alloc(n)
+    fd = openSync(file, 'r')
+    let got = 0
+    while (got < n) {
+      const r = readSync(fd, buf, got, n - got, got)
+      if (!r) break
+      got += r
+    }
+    const text = buf.subarray(0, got).toString('utf8')
+    if (st.size <= got) return text
+    const nl = text.lastIndexOf('\n')
+    return nl === -1 ? '' : text.slice(0, nl + 1)
+  } catch {
+    return ''
+  } finally {
+    if (fd !== undefined) try { closeSync(fd) } catch {}
+  }
 }
 
 /** @param {string} dir */
 function list(dir) {
   try { return readdirSync(dir).sort() } catch { return [] }
+}
+
+/** Whether a line links to a markdown file ("[notes](notes.md)"), in one pass over the line. @param {string} l */
+function linksMarkdown(l) {
+  for (let i = l.indexOf(']('); i !== -1;) {
+    const close = l.indexOf(')', i + 2)
+    if (close === -1) return false
+    if (close - 3 >= i + 2 && l.slice(close - 3, close) === '.md') return true
+    // Every "](" before this ")" ends at the same ")", so the next candidate starts after it.
+    i = l.indexOf('](', close + 1)
+  }
+  return false
 }
 
 /**
@@ -68,17 +110,27 @@ export function proseOnly(text, opts = {}) {
     if (block) { if (l.includes(END)) block = false; lines[i] = ''; continue }
     if (comment) { if (l.includes('-->')) comment = false; lines[i] = ''; continue }
     if (/^\s*<!--/.test(l)) { if (!l.includes('-->')) comment = true; lines[i] = ''; continue }
-    if (/^\s*#/.test(l) || /\]\([^)]*\.md\)/.test(l)) lines[i] = ''
+    if (/^\s*#/.test(l) || linksMarkdown(l)) lines[i] = ''
   }
   return lines.join('\n')
 }
 
 /**
- * Local instruction files the developer's agents load that are not owned by agentlore.
- * @param {string} root
+ * Local instruction files the developer's agents load that are not owned by agentlore. Reads at most
+ * MAX_FILE_BYTES of each file and MAX_TOTAL_BYTES in all, and stops at `deadline` (a `performance.now()` value).
+ * @param {string} root @param {{ deadline?: number }} [opts]
  * @returns {LocalSource[]}
  */
-export function localSources(root) {
+export function localSources(root, opts = {}) {
+  const deadline = opts.deadline ?? Infinity
+  let budget = MAX_TOTAL_BYTES
+  /** @param {string} file */
+  const readSmall = (file) => {
+    if (budget <= 0 || performance.now() > deadline) return ''
+    const text = readCapped(file, Math.min(MAX_FILE_BYTES, budget))
+    budget -= Buffer.byteLength(text)
+    return text
+  }
   /** @type {LocalSource[]} */
   const out = []
   const local = readSmall(join(root, 'CLAUDE.local.md'))
@@ -91,6 +143,7 @@ export function localSources(root) {
 
   const cursorDir = join(root, '.cursor', 'rules')
   for (const f of list(cursorDir)) {
+    if (budget <= 0 || performance.now() > deadline) break
     if (!/\.mdc?$/.test(f) || /^agentlore(?:-.*)?\.mdc$/.test(f) || f === 'agentlore.md') continue
     const text = readSmall(join(cursorDir, f))
     if (!text || text.includes(NOTE)) continue
@@ -99,6 +152,7 @@ export function localSources(root) {
 
   const memDir = claudeMemoryDir(root)
   for (const f of list(memDir)) {
+    if (budget <= 0 || performance.now() > deadline) break
     if (!f.endsWith('.md')) continue
     const text = readSmall(join(memDir, f))
     if (text) out.push({ label: `memory/${f}`, kind: 'claude-memory', text: proseOnly(text, { keepDescription: true }) })
@@ -108,51 +162,106 @@ export function localSources(root) {
 
 /** Single-line, scrubbed, at most 60 characters. @param {string} s */
 export function excerpt(s) {
-  const t = scrub(String(s ?? '').replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim()).text
+  const t = scrub(String(s ?? '').slice(0, 512).replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim()).text
   return t.length > EXCERPT_CHARS ? t.slice(0, EXCERPT_CHARS - 1) + '…' : t
 }
 
 /**
- * Local statements that contradict an active team rule. One entry per (source line, rule).
- * @param {string} root @param {string} [on] @param {LocalSource[]} [sources]
- * @returns {Conflict[]}
+ * Pairs of (local statement, active team rule) that contradict, one per (source line, rule), until `deadline`.
+ * @param {import('../model.js').Item[]} active @param {LocalSource[]} sources @param {number} deadline
  */
-export function localConflicts(root, on = today(), sources = localSources(root)) {
-  const rules = loadRules(root).filter((r) => isActiveRule(r, on)).map((r) => ({ r, st: statements(ruleText(r)) }))
-  if (!rules.length) return []
-  /** @type {Conflict[]} */
-  const out = []
+function* contradictions(active, sources, deadline) {
+  const rules = []
+  for (const r of active) {
+    if (performance.now() > deadline) return
+    rules.push({ r, st: statements(ruleText(r), deadline) })
+  }
   const seen = new Set()
   for (const src of sources) {
-    const lines = src.text.split('\n')
-    for (const s of statements(src.text)) {
+    if (performance.now() > deadline) return
+    for (const s of statements(src.text, deadline)) {
+      if (performance.now() > deadline) return
       for (const { r, st } of rules) {
         const key = `${src.label}:${s.line}:${r.id}`
         if (seen.has(key)) continue
         const c = contradiction([s], st)
         if (!c) continue
         seen.add(key)
-        out.push({
-          source: src.label, kind: src.kind, line: s.line, excerpt: excerpt(lines[s.line - 1]),
-          rule: r.id, ruleFile: r.rel, ruleTitle: excerpt(String(r.data.title ?? r.id)), terms: c.shared,
-        })
+        yield { src, s, r, c }
       }
     }
+  }
+}
+
+/**
+ * Local statements that contradict an active team rule. One entry per (source line, rule).
+ * @param {string} root @param {string} [on] @param {LocalSource[]} [sources] @param {number} [deadline]
+ * @returns {Conflict[]}
+ */
+export function localConflicts(root, on = today(), sources = localSources(root), deadline = Infinity) {
+  const active = loadRules(root).filter((r) => isActiveRule(r, on))
+  if (!active.length) return []
+  /** @type {Conflict[]} */
+  const out = []
+  /** @type {Map<LocalSource, string[]>} */
+  const lines = new Map()
+  for (const { src, s, r, c } of contradictions(active, sources, deadline)) {
+    if (!lines.has(src)) lines.set(src, src.text.split('\n'))
+    out.push({
+      source: src.label, kind: src.kind, line: s.line, excerpt: excerpt(/** @type {string[]} */ (lines.get(src))[s.line - 1]),
+      rule: r.id, ruleFile: r.rel, ruleTitle: excerpt(String(r.data.title ?? r.id)), terms: c.shared,
+    })
   }
   return out
 }
 
+/** How a session conflict names its source: fixed words, never a file name or text from the file. */
+const SESSION_SOURCE = /** @type {Record<string, string>} */ ({
+  'claude-local': 'a line in CLAUDE.local.md',
+  'claude-user': 'a line in your user-level CLAUDE.md',
+  'cursor-local': 'a local Cursor rule',
+  'claude-memory': 'a Claude memory entry',
+})
+
 /**
- * For the SessionStart hook: at most 3 short strings, one per local line that contradicts a team rule.
- * Never throws; returns [] on any problem.
- * @param {string} root @param {any} [config]
+ * The title of a team rule as the session may show it: one clean line of at most 80 characters, or '' when the
+ * rule fails the injection check (its file, front matter or compiled line) or the shown title would.
+ * @param {import('../model.js').Item} r
+ */
+function lintedTitle(r) {
+  const doc = { ...r, kind: /** @type {const} */ ('rule'), text: readCapped(r.file, MAX_FILE_BYTES), hasFrontMatter: true }
+  if (checkInjection([doc]).length) return ''
+  const t = inline(r.data.title || r.id)
+  const shown = t.length > 80 ? `${t.slice(0, 79)}…` : t
+  return shown && !scanInjection(shown).length ? shown : ''
+}
+
+/**
+ * For the SessionStart hook: at most 3 short strings, one per local source and team rule that contradict, such as
+ * 'a local Cursor rule conflicts with team rule "Use pnpm, not npm"'. Stops after `budgetMs` (default 700 ms) with
+ * what it has. Never throws; returns [] on any problem.
+ * @param {string} root @param {any} [config] @param {{ budgetMs?: number }} [opts]
  * @returns {string[]}
  */
-export function conflictsForSession(root, config) {
+export function conflictsForSession(root, config, opts = {}) {
   try {
     if (!root) return []
-    return localConflicts(root).slice(0, 3).map((c) =>
-      `${c.source}:${c.line} "${c.excerpt}" contradicts team rule "${c.ruleTitle}" (${c.ruleFile})`)
+    const deadline = performance.now() + (opts.budgetMs ?? SESSION_BUDGET_MS)
+    const active = loadRules(root).filter((r) => isActiveRule(r, today()))
+    if (!active.length) return []
+    const sources = localSources(root, { deadline })
+    /** @type {Map<string, string>} */
+    const titles = new Map()
+    /** @type {string[]} */
+    const out = []
+    for (const { src, r } of contradictions(active, sources, deadline)) {
+      if (!titles.has(r.id)) titles.set(r.id, performance.now() > deadline ? '' : lintedTitle(r))
+      const title = titles.get(r.id)
+      const msg = `${SESSION_SOURCE[src.kind] || 'a local instruction'} conflicts with team rule "${title}"`
+      if (title && !out.includes(msg)) out.push(msg)
+      if (out.length >= 3 || performance.now() > deadline) break
+    }
+    return out
   } catch {
     return []
   }

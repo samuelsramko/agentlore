@@ -149,7 +149,7 @@ test('hook session-start reports a real drift conflict from CLAUDE.local.md', ()
   assert.ok(r.ms < 1500, `took ${r.ms} ms`)
   const lines = contextOf(r.stdout).split('\n')
   assert.equal(lines[0], CONFLICT_HEADER)
-  assert.match(lines[1], /^agentlore: CLAUDE\.local\.md:1 ".*" contradicts team rule "Use pnpm, not npm" \(\.agentlore\/rules\/use-pnpm\.md\)$/)
+  assert.equal(lines[1], 'agentlore: a line in CLAUDE.local.md conflicts with team rule "Use pnpm, not npm"')
 })
 
 test('session-start installs the git post-commit hook when enabled, chains the old one, and removes it when disabled', async () => {

@@ -71,8 +71,15 @@ Fix: `agentlore prune`.
 three strings such as
 
 ```
-CLAUDE.local.md:3 "Use npm for installs." contradicts team rule "Use pnpm, not npm" (.agentlore/rules/use-pnpm.md)
+a line in CLAUDE.local.md conflicts with team rule "Use pnpm, not npm"
+a local Cursor rule conflicts with team rule "Use pnpm, not npm"
 ```
 
-It reads only the local sources and the rule files: no git, no compile, no state directory. It never throws; on
-any problem it returns an empty list, and the hook prints nothing.
+The strings go into every session's context, and a tracked `.cursor/rules` file can come from anyone's pull
+request, so they never quote a file name or text from a local file: only a fixed description of the source and
+the title of a team rule that passes the [injection check](lint.md#injection) (a rule that fails it is not
+named). `agentlore drift` itself still prints file names, lines and excerpts.
+
+It reads only the local sources and the rule files: no git, no compile, no state directory. It reads at most 64 KB
+of each local file and 512 KB in all, and stops after 700 ms with what it has. It never throws; on any problem it
+returns an empty list, and the hook prints nothing.
