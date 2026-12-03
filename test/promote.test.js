@@ -349,7 +349,8 @@ test('status reports the inbox, the open PR and the hooks', () => {
   const text = cli(['status'], { cwd: root, env })
   assert.equal(text.status, 0)
   assert.match(text.stdout, /inbox: 0 learnings waiting; next auto-promote after/)
-  assert.match(text.stdout, /open PR: https:\/\/github\.com\/acme\/app\/pull\/1/)
+  // This fake gh reports no PR state, so status labels the URL as the last PR opened (test/status.test.js covers states).
+  assert.match(text.stdout, /last PR opened: https:\/\/github\.com\/acme\/app\/pull\/1/)
   assert.match(text.stdout, /hooks: SessionStart \(\.claude\/settings\.json\), SessionEnd \(\.claude\/settings\.json\); git post-commit off/)
   assert.ok(text.stdout.trim().split('\n').length <= 6)
 })
