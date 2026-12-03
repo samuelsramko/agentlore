@@ -1,11 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { cli, git, isolate, makeRepo, waitFor } from './loop-helpers.js'
+import { candidate, cli, git, isolate, makeRepo, waitFor } from './loop-helpers.js'
+import { addCandidate, saveState } from '../src/inbox.js'
 import { stateDir } from '../src/paths.js'
-import { CONFLICT_HEADER, STALE_HEADER, parsePayload, readStdin, sessionStart, syncPostCommitHook } from '../src/commands/hook.js'
+import {
+  CONFLICT_HEADER, NOTICE_FILE, NOTICE_MAX_AGE_MS, STALE_HEADER, parsePayload, prNotice, readStdin, sessionStart, syncPostCommitHook, tailLines,
+} from '../src/commands/hook.js'
 
 const { base } = isolate('hook')
 
@@ -80,7 +83,9 @@ test('session-start with stale targets injects the fresh team block and writes n
   assert.ok(r.ms < 1500, `took ${r.ms} ms`)
   const ctx = contextOf(r.stdout)
   const lines = ctx.split('\n')
-  assert.equal(lines[0], 'agentlore: the team context below is newer than your local CLAUDE.md')
+  // the agent also sees the older block in CLAUDE.md: the header says which one wins
+  assert.equal(lines[0], 'agentlore: the team context below is newer than your local CLAUDE.md; where they differ, follow this one')
+  assert.equal(lines[0], STALE_HEADER)
   assert.equal(lines[1], '# Team context')
   assert.match(ctx, /- Keep pull requests small\. Under 400 changed lines\./)
   assert.match(ctx, /- Use pnpm, not npm\./)
@@ -192,4 +197,91 @@ test('readStdin gives up after the timeout on an open stream; parsePayload toler
   assert.deepEqual(parsePayload('null'), {})
   assert.deepEqual(parsePayload('[1]'), {})
   assert.deepEqual(parsePayload('{"reason":"other"}'), { reason: 'other' })
+})
+
+// ------------------------------------------------------------------------------------------------ the one-time PR notice
+
+/** Appends background-run lines to log.jsonl, as background.js writes them. @param {string} root @param {Array<Record<string, any>>} entries */
+const logRuns = (root, entries) => appendFileSync(join(stateDir(root), 'log.jsonl'), entries.map((e) => JSON.stringify(e) + '\n').join(''))
+/** @param {number} ms */
+const ago = (ms) => new Date(Date.now() - ms).toISOString()
+/** @param {string} root */
+const startPayload = (root, source = 'startup') => JSON.stringify({ session_id: 's1', transcript_path: '/x.jsonl', cwd: root, hook_event_name: 'SessionStart', source })
+
+test('the first SessionStart after a background run opened a PR shows a one-time systemMessage', () => {
+  const { root } = makeRepo(base, { remote: false })
+  saveState(root, { sourceHashes: {}, promoted: ['a', 'b'], lastPromote: ago(60_000), openPr: 'https://github.com/acme/app/pull/7' })
+  logRuns(root, [
+    { ts: ago(120_000), event: 'session-end', captured: 1, promoted: 0, promote: 'skipped: interval', error: null },
+    { ts: ago(60_000), event: 'session-end', captured: 2, promoted: 2, promote: 'created', error: null },
+  ])
+
+  const first = cli(['hook', 'session-start'], { cwd: root, input: startPayload(root) })
+  assert.deepEqual([first.status, first.stderr], [0, ''])
+  const json = JSON.parse(first.stdout)
+  assert.deepEqual(Object.keys(json), ['systemMessage']) // targets are up to date: nothing for the agent
+  assert.equal(json.systemMessage, 'agentlore opened draft PR #7 with 2 learnings from your coding agent: https://github.com/acme/app/pull/7 ' +
+    '(preview the next one: npx agentlore promote --dry-run; stop: npx agentlore pause)')
+  assert.ok(existsSync(join(stateDir(root), NOTICE_FILE)))
+
+  // once only
+  const again = cli(['hook', 'session-start'], { cwd: root, input: startPayload(root, 'resume') })
+  assert.deepEqual([again.status, again.stdout, again.stderr], [0, '', ''])
+
+  // a later run that added to the open PR: announced once more, without the opt-out hint this time
+  logRuns(root, [{ ts: new Date().toISOString(), event: 'session-end', captured: 1, promoted: 1, promote: 'updated', error: null }])
+  writeFileSync(join(root, '.agentlore', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\n')
+  const both = JSON.parse(cli(['hook', 'session-start'], { cwd: root, input: startPayload(root, 'clear') }).stdout)
+  assert.equal(both.systemMessage, 'agentlore added 1 learning from your coding agent to draft PR #7: https://github.com/acme/app/pull/7')
+  assert.ok(both.hookSpecificOutput.additionalContext.startsWith(STALE_HEADER), 'the stale block still goes to the agent')
+  assert.equal(cli(['hook', 'session-start'], { cwd: root, input: startPayload(root) }).stdout.includes('systemMessage'), false)
+})
+
+test('end to end: a background run opens the draft PR, and the next SessionStart says so once', () => {
+  const { root, env } = makeRepo(base)
+  addCandidate(root, candidate('Run the linter before committing', 'Run pnpm lint before every commit.'))
+  const bg = cli(['background', '--event', 'session-end', '--cwd', root], { cwd: root, env }) // what the detached run does
+  assert.equal(bg.status, 0, bg.stderr)
+  const start = cli(['hook', 'session-start'], { cwd: root, input: startPayload(root), env })
+  assert.deepEqual([start.status, start.stderr], [0, ''])
+  assert.match(JSON.parse(start.stdout).systemMessage,
+    /^agentlore opened draft PR #1 with 1 learning from your coding agent: https:\/\/github\.com\/acme\/app\/pull\/1 \(preview the next one: /)
+  assert.equal(cli(['hook', 'session-start'], { cwd: root, input: startPayload(root), env }).stdout, '')
+})
+
+test('the PR notice waits out a compaction, skips old and empty runs, and says when no PR could be opened', async () => {
+  const { root } = makeRepo(base, { remote: false })
+  const config = { promote: { draft: false } }
+  logRuns(root, [
+    { ts: ago(NOTICE_MAX_AGE_MS + 60_000), event: 'session-end', captured: 1, promoted: 1, promote: 'created', error: null }, // too old
+    { ts: ago(5_000), event: 'session-end', captured: 0, promoted: 0, promote: 'nothing', error: null },
+    { ts: ago(4_000), event: 'post-commit', captured: 0, promoted: 0, promote: 'skipped: gh not found', error: null },
+  ])
+  assert.equal(prNotice(root, config), null)
+
+  saveState(root, { sourceHashes: {}, promoted: [], openPr: '', openBranch: 'agentlore/alice-20261203-0700', compareUrl: 'https://github.com/acme/app/compare/main...agentlore/alice-20261203-0700?expand=1' })
+  logRuns(root, [{ ts: ago(3_000), event: 'session-end', captured: 3, promoted: 3, promote: 'pushed', error: 'promote: gh pr create failed: HTTP 401' }])
+  assert.equal(await sessionStart(root, { source: 'compact', loadDrift: async () => ({}) }), '', 'not after a compaction')
+  assert.equal(existsSync(join(stateDir(root), NOTICE_FILE)), false)
+
+  const n = prNotice(root, config)
+  assert.ok(n)
+  assert.match(n.text, /^agentlore pushed 3 learnings from your coding agent to agentlore\/alice-20261203-0700 but could not open a PR; open it here: https:\/\/github\.com\/acme\/app\/compare\//)
+  const out = JSON.parse(await sessionStart(root, { source: 'startup', loadDrift: async () => ({}) }))
+  assert.equal(out.systemMessage, n.text)
+  assert.equal(JSON.parse(readFileSync(join(stateDir(root), NOTICE_FILE), 'utf8')).ts, n.ts)
+  assert.equal(prNotice(root, config), null)
+
+  // without draft, no "draft"; a GitLab merge request number is found too
+  saveState(root, { sourceHashes: {}, promoted: [], openPr: 'https://gitlab.com/acme/app/-/merge_requests/12' })
+  logRuns(root, [{ ts: new Date().toISOString(), event: 'session-end', captured: 1, promoted: 1, promote: 'created', error: null }])
+  assert.match(/** @type {any} */ (prNotice(root, config)).text, /^agentlore opened PR #12 with 1 learning from your coding agent: https:\/\/gitlab\.com\//)
+})
+
+test('tailLines reads only whole lines from the end of a file', () => {
+  const file = join(base, 'tail.jsonl')
+  writeFileSync(file, `${'x'.repeat(100)}\n{"a":1}\n\n{"b":2}\n`)
+  assert.deepEqual(tailLines(file, 20), ['{"a":1}', '{"b":2}'])
+  assert.deepEqual(tailLines(file), [`${'x'.repeat(100)}`, '{"a":1}', '{"b":2}'])
+  assert.deepEqual(tailLines(join(base, 'missing.jsonl')), [])
 })

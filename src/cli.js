@@ -15,17 +15,19 @@ const GLOBAL_USAGE = 'Global flags: --json, --quiet, --cwd <dir>, --help'
  */
 export const SPECS = {
   init: {
-    flags: ['targets', 'import', 'no-hooks', 'no-ci', 'ci'],
+    flags: ['targets', 'import', 'remove-originals', 'no-hooks', 'no-ci', 'ci'],
     args: null,
-    usage: `Usage: agentlore init [--targets claude,agents,...] [--import] [--no-hooks] [--no-ci] [--ci]
+    usage: `Usage: agentlore init [--targets claude,agents,...] [--import [--remove-originals]] [--no-hooks] [--no-ci] [--ci]
 
 Sets up agentlore in this repo: .agentlore/, the Claude Code hooks in
 .claude/settings.json and the CI workflow, then compiles. Safe to run again.
-  --targets   instruction files to write: ${TARGETS.join(', ')}
-  --import    turn the bullet lines of CLAUDE.md and AGENTS.md into rules
-  --no-hooks  leave .claude/settings.json alone
-  --no-ci     leave .github/workflows/agentlore.yml alone
-  --ci        add the workflow even when origin is not on GitHub`,
+  --targets           instruction files to write: ${TARGETS.join(', ')}
+  --import            turn the bullet lines of CLAUDE.md and AGENTS.md into rules
+  --remove-originals  also delete the bullet lines that are imported rules now
+                      (implies --import; exactly those lines, nothing else)
+  --no-hooks          leave .claude/settings.json alone
+  --no-ci             leave .github/workflows/agentlore.yml alone
+  --ci                add the workflow even when origin is not on GitHub`,
   },
   compile: {
     flags: ['check'],

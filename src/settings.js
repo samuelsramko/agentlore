@@ -10,16 +10,26 @@ export const HOOK_EVENTS = /** @type {const} */ ([['SessionStart', 'session-star
 /** Our own hook entries: "agentlore hook", with an optional version pin or a .js path, in any wrapping. */
 export const OWN_HOOK = /\bagentlore(?:@\S+|\.js)?\s+hook\b/
 const PIN = /\bagentlore@(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)/g
-/** The commands init installs, now and in earlier versions (without the silencing wrapper). */
-const INSTALLED = /^npx -y agentlore@(\S+) hook (session-start|session-end)(?: 2>\/dev\/null \|\| true)?$/
+/** The project's own agentlore (a devDependency), as the local-first hook command runs it. */
+const LOCAL_BIN = '"$CLAUDE_PROJECT_DIR/node_modules/.bin/agentlore"'
+/** The commands init installs, now and in earlier versions (the npx one also without the silencing wrapper). */
+const INSTALLED = [
+  /^npx -y agentlore@(?<ver>\S+) hook (?<sub>session-start|session-end)(?: 2>\/dev\/null \|\| true)?$/,
+  /^if \[ -x "\$CLAUDE_PROJECT_DIR\/node_modules\/\.bin\/agentlore" \]; then "\$CLAUDE_PROJECT_DIR\/node_modules\/\.bin\/agentlore" hook (?<sub>session-start|session-end); else npx -y agentlore@(?<ver>[^\s;]+) hook \k<sub>; fi 2>\/dev\/null \|\| true$/,
+]
 
 /**
  * The command init installs for one hook. `2>/dev/null || true` keeps a failing `npx` (offline, registry down) silent
  * and exit 0, so Claude Code never shows a "hook failed" notice; stdout is untouched, so SessionStart's JSON still
  * reaches Claude Code. (Claude Code runs shell-form hooks with sh, or Git Bash on Windows.)
- * @param {string} ver @param {string} sub
+ * With `local` (agentlore is a dependency in the repo's package.json) the command runs the installed
+ * node_modules/.bin/agentlore when it is there, about 50 ms instead of npx's 0.2 to 0.8 s and no registry lookup,
+ * and falls back to the pinned npx (a fresh clone before `npm install`, or CLAUDE_PROJECT_DIR unset).
+ * @param {string} ver @param {string} sub @param {boolean} [local]
  */
-export const hookCommand = (ver, sub) => `npx -y agentlore@${ver} hook ${sub} 2>/dev/null || true`
+export const hookCommand = (ver, sub, local = false) => local
+  ? `if [ -x ${LOCAL_BIN} ]; then ${LOCAL_BIN} hook ${sub}; else npx -y agentlore@${ver} hook ${sub}; fi 2>/dev/null || true`
+  : `npx -y agentlore@${ver} hook ${sub} 2>/dev/null || true`
 
 /** True when version a is newer than b (numeric major.minor.patch). @param {string} a @param {string} b */
 export function newer(a, b) {
@@ -32,14 +42,24 @@ export function newer(a, b) {
 /** Moves every agentlore@x.y.z pin forward to ver (never backward). @param {string} text @param {string} ver */
 export const bumpPins = (text, ver) => text.replace(PIN, (m, v) => (newer(ver, v) ? `agentlore@${ver}` : m))
 
+/** The version and subcommand of a command init installed (any shape), or null for anything else. @param {string} cmd */
+export function parseInstalled(cmd) {
+  for (const re of INSTALLED) {
+    const g = cmd.match(re)?.groups
+    if (g) return { ver: g.ver, sub: g.sub }
+  }
+  return null
+}
+
 /**
- * What an own hook command should become: an installed command (any earlier shape) gets the current shape and
- * version, unless a newer agentlore installed it; anything else (a hand-written command) only gets its pins moved forward.
- * @param {string} cmd @param {string} ver
+ * What an own hook command should become: an installed command (any earlier shape) gets the current shape (npx, or
+ * local-first with `local`) and version, unless a newer agentlore installed it; anything else (a hand-written command)
+ * only gets its pins moved forward.
+ * @param {string} cmd @param {string} ver @param {boolean} [local]
  */
-export function upgradeCommand(cmd, ver) {
-  const m = cmd.match(INSTALLED)
-  if (m) return newer(m[1], ver) ? cmd : hookCommand(ver, m[2])
+export function upgradeCommand(cmd, ver, local = false) {
+  const m = parseInstalled(cmd)
+  if (m) return newer(m.ver, ver) ? cmd : hookCommand(ver, m.sub, local)
   return bumpPins(cmd, ver)
 }
 
@@ -47,17 +67,17 @@ export function upgradeCommand(cmd, ver) {
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 /** @param {any} h */
 const isOwn = (h) => isObject(h) && typeof h.command === 'string' && OWN_HOOK.test(h.command)
-/** @param {string} ver @param {string} sub */
-const group = (ver, sub) => ({ hooks: [{ type: 'command', command: hookCommand(ver, sub), timeout: 15 }] })
+/** @param {string} ver @param {string} sub @param {boolean} local */
+const group = (ver, sub, local) => ({ hooks: [{ type: 'command', command: hookCommand(ver, sub, local), timeout: 15 }] })
 
 // --- the data-level changes (the expected result of the text edits) --------------------------------------------------
 
 /**
  * Adds the agentlore SessionStart/SessionEnd hooks, or upgrades our existing entries. Everything else is kept.
  * Throws when "hooks" or an event entry has the wrong type.
- * @param {Record<string, any>} settings @param {string} ver @returns {boolean} changed
+ * @param {Record<string, any>} settings @param {string} ver @param {boolean} [local] @returns {boolean} changed
  */
-export function mergeHooks(settings, ver) {
+export function mergeHooks(settings, ver, local = false) {
   let changed = false
   if (settings.hooks == null) { settings.hooks = {}; changed = true }
   if (!isObject(settings.hooks)) throw new Error('"hooks" is not an object')
@@ -66,9 +86,9 @@ export function mergeHooks(settings, ver) {
     const groups = settings.hooks[event]
     if (!Array.isArray(groups)) throw new Error(`"hooks.${event}" is not a list`)
     const own = groups.flatMap((g) => (isObject(g) && Array.isArray(g.hooks) ? g.hooks : [])).filter(isOwn)
-    if (!own.length) { groups.push(group(ver, sub)); changed = true }
+    if (!own.length) { groups.push(group(ver, sub, local)); changed = true }
     for (const h of own) {
-      const next = upgradeCommand(h.command, ver)
+      const next = upgradeCommand(h.command, ver, local)
       if (next !== h.command) { h.command = next; changed = true }
     }
   }
@@ -256,26 +276,29 @@ function ownHooks(text, groups) {
   return out
 }
 
-/** One edit toward installing the hooks, or null when nothing is left to do. @param {string} text @param {string} ver @returns {string | null} */
-function installStep(text, ver) {
+/**
+ * One edit toward installing the hooks, or null when nothing is left to do.
+ * @param {string} text @param {string} ver @param {boolean} local @returns {string | null}
+ */
+function installStep(text, ver, local) {
   const st = styleOf(text)
   const root = /** @type {ObjectNode} */ (tree(text))
   const hm = member(root, 'hooks')
   /** @type {Record<string, any>} */
   const fresh = {}
-  for (const [event, sub] of HOOK_EVENTS) fresh[event] = [group(ver, sub)]
+  for (const [event, sub] of HOOK_EVENTS) fresh[event] = [group(ver, sub, local)]
   if (!hm) return append(text, root, 'hooks', fresh, st)
   if (hm.value.type === 'scalar') return replace(text, hm.value, fresh, st) // "hooks": null
   if (hm.value.type !== 'object') return null
   for (const [event, sub] of HOOK_EVENTS) {
     const em = member(hm.value, event)
-    if (!em) return append(text, hm.value, event, [group(ver, sub)], st)
-    if (em.value.type === 'scalar') return replace(text, em.value, [group(ver, sub)], st) // "SessionStart": null
+    if (!em) return append(text, hm.value, event, [group(ver, sub, local)], st)
+    if (em.value.type === 'scalar') return replace(text, em.value, [group(ver, sub, local)], st) // "SessionStart": null
     if (em.value.type !== 'array') return null
     const own = ownHooks(text, em.value)
-    if (!own.length) return append(text, em.value, null, group(ver, sub), st)
+    if (!own.length) return append(text, em.value, null, group(ver, sub, local), st)
     for (const o of own) {
-      const next = upgradeCommand(o.cmd, ver)
+      const next = upgradeCommand(o.cmd, ver, local)
       if (next !== o.cmd) return text.slice(0, o.command.start) + JSON.stringify(next) + text.slice(o.command.end)
     }
   }
@@ -325,19 +348,21 @@ export const REFUSED = 'could not be edited without rewriting it (unusual format
 
 /**
  * The new text of .claude/settings.json with agentlore's hooks added or upgraded, or null when nothing changes.
- * `current` is the file's text, or null when it does not exist. Throws (with a message to show after the file name)
- * when the file is broken or cannot be edited safely.
- * @param {string | null} current @param {string} ver @returns {string | null}
+ * `current` is the file's text, or null when it does not exist. With `local`, the commands run the repo's own
+ * node_modules/.bin/agentlore first (see `hookCommand`). Throws (with a message to show after the file name) when the
+ * file is broken or cannot be edited safely.
+ * @param {string | null} current @param {string} ver @param {{ local?: boolean }} [opts] @returns {string | null}
  */
-export function installHooks(current, ver) {
+export function installHooks(current, ver, opts = {}) {
+  const local = Boolean(opts.local)
   if (current === null || !current.replace(/^﻿/, '').trim()) {
     const data = {}
-    mergeHooks(data, ver)
+    mergeHooks(data, ver, local)
     return JSON.stringify(data, null, 2) + '\n'
   }
   const expected = parseObject(current)
-  if (!mergeHooks(expected, ver)) return null
-  const next = edit(current, (body) => installStep(body, ver))
+  if (!mergeHooks(expected, ver, local)) return null
+  const next = edit(current, (body) => installStep(body, ver, local))
   let got
   try { got = JSON.parse(next.replace(/^﻿/, '')) } catch {}
   if (!isDeepStrictEqual(got, expected)) throw new Error(REFUSED)
