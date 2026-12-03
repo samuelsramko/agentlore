@@ -87,6 +87,25 @@ test('compile --json emits the result object', () => {
   assert.deepEqual(done.written, [])
 })
 
+test('compile says how many proposed decisions are not active', () => {
+  const root = setUp()
+  const decision = (/** @type {string} */ id, /** @type {string} */ status) =>
+    `---\nid: "${id}"\ntitle: Decision ${id}\nstatus: ${status}\n---\n## Decision\nDo ${id}.\n`
+  writeFiles(root, { '.agentlore/decisions/0001-decision-0001.md': decision('0001', 'proposed') })
+  let r = cli(root, 'compile')
+  assert.equal(r.code, 0, r.stderr)
+  assert.deepEqual(r.lines, ['updated CLAUDE.md', 'updated AGENTS.md', '1 proposed decision is not active; set status: accepted to compile it'])
+  writeFiles(root, { '.agentlore/decisions/0002-decision-0002.md': decision('0002', 'proposed') })
+  r = cli(root, 'compile', '--check')
+  assert.equal(r.code, 0)
+  assert.deepEqual(r.lines, ['up to date', '2 proposed decisions are not active; set status: accepted to compile them'])
+  writeFiles(root, { '.agentlore/decisions/0002-decision-0002.md': decision('0002', 'accepted') })
+  r = cli(root, 'compile', '--check')
+  assert.equal(r.code, 1)
+  assert.deepEqual(r.lines.slice(-2), ['run agentlore compile (or npx agentlore compile) and commit the result', '1 proposed decision is not active; set status: accepted to compile it'])
+  assert.equal(JSON.parse(cli(root, 'compile', '--json').stdout).proposed, 1)
+})
+
 test('budget warnings go to stderr', () => {
   const root = setUp({ version: 1, targets: ['claude'], budget: { maxLines: 3 } })
   const r = cli(root, 'compile')

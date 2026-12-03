@@ -1,5 +1,5 @@
 name: agentlore
-description: Check a team's shared agent rules on pull requests (lint, compile --check) and review them on a schedule (prune --issue).
+description: Check a team's shared agent rules on pull requests, keep the generated instruction files up to date after merges, and review the rules on a schedule.
 author: agentlore
 branding:
   icon: users
@@ -7,9 +7,18 @@ branding:
 
 inputs:
   mode:
-    description: "check: run `agentlore lint`, then `agentlore compile --check` (for pull requests). review: run `agentlore prune --issue` (for a weekly schedule; needs `issues: write`)."
+    description: >-
+      check (pull requests): `agentlore lint`, then `agentlore compile --check --base <the PR's base>`, which fails only
+      when the generated block was edited by hand. compile (pushes to the default branch; needs `contents: write` and
+      `pull-requests: write`, and a checkout that keeps its credentials): `agentlore compile --pr`, which opens or
+      updates one pull request with the regenerated instruction files. review (a weekly schedule; needs
+      `issues: write`): `agentlore prune --issue`.
     required: false
     default: check
+  token:
+    description: Token for gh in compile mode. Pull requests opened with the default token start no workflows; pass a fine-grained token (contents and pull requests write) if your branch rules require checks.
+    required: false
+    default: ${{ github.token }}
   node-version:
     description: Node.js version used to run agentlore (18 or later).
     required: false
@@ -28,8 +37,8 @@ runs:
         AGENTLORE_MODE: ${{ inputs.mode }}
       run: |
         case "$AGENTLORE_MODE" in
-          check|review) ;;
-          *) echo "::error title=agentlore::unknown mode '$AGENTLORE_MODE'; use check or review"; exit 2 ;;
+          check|compile|review) ;;
+          *) echo "::error title=agentlore::unknown mode '$AGENTLORE_MODE'; use check, compile or review"; exit 2 ;;
         esac
 
     - name: Set up Node.js
@@ -43,12 +52,40 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       run: node "$GITHUB_ACTION_PATH/../bin/agentlore.js" lint
 
-    # Runs even when lint failed, so one CI run reports both problems.
+    # Runs even when lint failed, so one CI run reports both problems. On a pull request the generated files are
+    # compared with the PR's base, so edits to .agentlore/ alone never fail it; the base commit is fetched when the
+    # checkout is too shallow to have it, and without it the check falls back to the strict one.
     - name: agentlore compile --check
       if: ${{ !cancelled() && inputs.mode == 'check' }}
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: node "$GITHUB_ACTION_PATH/../bin/agentlore.js" compile --check
+      env:
+        AGENTLORE_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        bin="$GITHUB_ACTION_PATH/../bin/agentlore.js"
+        if [ -z "$AGENTLORE_BASE_SHA" ]; then exec node "$bin" compile --check; fi
+        if ! git cat-file -e "$AGENTLORE_BASE_SHA^{commit}" 2>/dev/null; then
+          git fetch --quiet --no-tags --depth=1 origin "$AGENTLORE_BASE_SHA" 2>/dev/null || true
+        fi
+        if git cat-file -e "$AGENTLORE_BASE_SHA^{commit}" 2>/dev/null; then
+          exec node "$bin" compile --check --base "$AGENTLORE_BASE_SHA"
+        fi
+        echo "::warning title=agentlore::could not read the base commit, so compile --check is strict; use actions/checkout with fetch-depth: 2"
+        exec node "$bin" compile --check
+
+    - name: agentlore compile --pr
+      if: inputs.mode == 'compile'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        if [ -z "$(git config user.name)" ] && [ -z "$GIT_AUTHOR_NAME" ]; then
+          export GIT_AUTHOR_NAME='github-actions[bot]' GIT_COMMITTER_NAME='github-actions[bot]'
+          export GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'
+          export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+        fi
+        node "$GITHUB_ACTION_PATH/../bin/agentlore.js" compile --pr
 
     - name: agentlore prune --issue
       if: inputs.mode == 'review'

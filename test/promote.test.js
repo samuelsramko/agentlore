@@ -46,8 +46,8 @@ test('promote pushes a agentlore branch and opens a draft PR without touching th
   assert.deepEqual(rule.data.authors, ['Alice Example'])
   assert.equal(rule.data.origin, 'claude-code memory')
   assert.match(rule.body, /Run pnpm lint before every commit/)
-  assert.match(showAt(bare, String(branch), 'CLAUDE.md'), /Run the linter before committing/)
-  assert.match(showAt(bare, String(branch), 'AGENTS.md'), /Run the linter before committing/)
+  // The PR carries .agentlore/ only: the generated files are regenerated after the merge (compile --pr).
+  assert.deepEqual(git(['diff', '--name-only', `main...${branch}`], bare).split('\n'), ['.agentlore/rules/run-the-linter-before-committing.md'])
   assert.equal(git(['log', '-1', '--format=%s', String(branch)], bare), 'agentlore: 1 learning from Alice Example')
   assert.equal(git(['rev-list', '--count', `main..${branch}`], bare), '1')
 
@@ -65,7 +65,10 @@ test('promote pushes a agentlore branch and opens a draft PR without touching th
   assert.equal(val('--base'), 'main')
   assert.equal(val('--title'), 'agentlore: 1 learning from Alice Example')
   assert.match(val('--body'), /\| new rule \| Run the linter before committing<br>`\.agentlore\/rules\/run-the-linter-before-committing\.md` \| claude-code \| memory \|/)
+  assert.match(val('--body'), /\*\*What agents will read\*\*\n\n- `Run the linter before committing\. Run pnpm lint before every commit; CI rejects lint errors\.`\n/)
   assert.match(val('--body'), /Merge = approve\. Edit or delete files in this PR to change them\./)
+  assert.match(val('--body'), /This PR changes only `\.agentlore\/`\. After it merges, the agentlore workflow regenerates CLAUDE\.md, AGENTS\.md/)
+  assert.match(val('--body'), /Nothing needs to be run/)
   assert.match(val('--body'), /"promote": \{ "auto": false \}/)
 
   assert.equal(listCandidates(root).length, 0)
@@ -92,20 +95,50 @@ test('a learning that matches an existing rule increments seen and adds the auth
   assert.match(r.stdout, /seen \+1 \(now 2\)/)
 })
 
-test('a decision gets the next number and lands as proposed', () => {
+test('a learning capture marked as confirming a team rule raises its seen count instead of adding a file', () => {
+  const { root, bare, env } = makeRepo(base)
+  // a paraphrased body (word-set similarity far below 0.8) under a near-identical title: the same rule
+  addCandidate(root, candidate('Use pnpm and not npm', 'The lockfile is pnpm-lock.yaml; commit it with every dependency change.'))
+  // capture's `confirms` names the rule even when the text alone would not match it
+  addCandidate(root, candidate('Ledger writes', 'Post balance changes through the ledger.', { kind: 'decision', author: 'Carol', confirms: '0001' }))
+  const r = cli(['promote'], { cwd: root, env })
+  assert.equal(r.status, 0, r.stderr)
+  const branch = String(remoteBranches(bare).find((b) => b.startsWith('agentlore/')))
+  assert.deepEqual(git(['diff', '--name-only', `main...${branch}`], bare).split('\n').sort(),
+    ['.agentlore/decisions/0001-payments-go-through-the-ledger-service.md', '.agentlore/rules/use-pnpm.md'])
+  const rule = parse(showAt(bare, branch, '.agentlore/rules/use-pnpm.md'))
+  assert.equal(rule.data.seen, 2)
+  assert.deepEqual(rule.data.authors, ['bob', 'Alice Example'])
+  assert.deepEqual(parse(showAt(bare, branch, '.agentlore/decisions/0001-payments-go-through-the-ledger-service.md')).data.authors, ['bob', 'Carol'])
+  assert.match(r.stdout, /seen \+1 \(now 2\)\s+Use pnpm and not npm/)
+  assert.match(r.stdout, /decision: author added\s+Ledger writes/)
+})
+
+test('a decision gets the next number and lands as accepted: merging is the approval', () => {
   const { root, bare, env } = makeRepo(base)
   addCandidate(root, candidate('Feature flags live in the flag service', 'Create every feature flag in the flag service, never as code constants.', { kind: 'decision' }))
   const r = cli(['promote'], { cwd: root, env })
   assert.equal(r.status, 0, r.stderr)
   const branch = String(remoteBranches(bare).find((b) => b.startsWith('agentlore/')))
-  const d = parse(showAt(bare, branch, '.agentlore/decisions/0002-feature-flags-live-in-the-flag-service.md'))
+  const file = '.agentlore/decisions/0002-feature-flags-live-in-the-flag-service.md'
+  const d = parse(showAt(bare, branch, file))
   assert.equal(d.data.id, '0002')
-  assert.equal(d.data.status, 'proposed')
+  assert.equal(d.data.status, 'accepted')
   assert.deepEqual(d.data.authors, ['Alice Example'])
   assert.match(d.body, /## Decision\nCreate every feature flag in the flag service/)
-  assert.doesNotMatch(showAt(bare, branch, 'CLAUDE.md'), /flag service/) // proposed decisions do not compile
-  const body = ghCalls(env).find((a) => a[0] === 'pr' && a[1] === 'create')?.join(' ') || ''
-  assert.match(body, /new decision \(proposed\)/)
+  assert.doesNotMatch(d.body, /before accepting/)
+  assert.equal(git(['diff', '--name-only', `main...${branch}`], bare), file)
+  const body = ghPrs(env)[0].body
+  assert.match(body, /\| new decision \| Feature flags live in the flag service/)
+  assert.match(body, /- `0002 Feature flags live in the flag service: Create every feature flag in the flag service, never as code constants\. \(\.agentlore\/decisions\/0002-feature-flags-live-in-the-flag-service\.md\)`/)
+  assert.match(body, /Decisions are added as `accepted`, so merging makes agents follow them\. To keep one out of the instructions, set `status: proposed` in its file\./)
+
+  // after the merge it compiles, with no one editing its status
+  git(['fetch', '-q', 'origin'], root)
+  git(['merge', '-q', '--no-edit', `origin/${branch}`], root)
+  const c = cli(['compile'], { cwd: root, env })
+  assert.equal(c.status, 0, c.stderr)
+  assert.match(readFileSync(join(root, 'CLAUDE.md'), 'utf8'), /- 0002 Feature flags live in the flag service: Create every feature flag/)
 })
 
 test('--dry-run describes the plan and writes nothing', () => {
@@ -249,11 +282,11 @@ test('when pr create fails on the label, it is retried once without --label', ()
   assert.ok(creates[1].includes('--draft'))
 })
 
-test('a reused PR branch is brought up to date with base; generated blocks are recompiled, not left conflicting', () => {
+test('a reused PR branch is brought up to date with base and still changes only .agentlore/', () => {
   const { root, bare, env } = makeRepo(base)
   addCandidate(root, candidate('Run the linter before committing', 'Run pnpm lint before every commit.'))
   assert.equal(cli(['promote'], { cwd: root, env }).status, 0)
-  // meanwhile another agentlore PR merges into main: a new rule and its compiled block
+  // meanwhile another change merges into main: a new rule and its compiled block
   writeFileSync(join(root, '.agentlore', 'rules', 'small-prs.md'), '---\nid: small-prs\ntitle: Keep pull requests small\n---\n')
   compile(root, loadConfig(root))
   git(['add', '-A'], root)
@@ -265,11 +298,30 @@ test('a reused PR branch is brought up to date with base; generated blocks are r
   assert.equal(r.status, 0, r.stderr)
   const branch = String(remoteBranches(bare).find((b) => b.startsWith('agentlore/')))
   assert.equal(spawnSync('git', ['merge-base', '--is-ancestor', 'main', branch], { cwd: bare }).status, 0, 'the PR branch contains main')
-  const claude = showAt(bare, branch, 'CLAUDE.md')
-  for (const t of ['Keep pull requests small', 'Run the linter before committing', 'Keep migrations reversible', 'Use pnpm']) assert.match(claude, new RegExp(t))
-  assert.doesNotMatch(claude, /^(<<<<<<<|>>>>>>>)/m)
+  assert.deepEqual(git(['diff', '--name-only', `main...${branch}`], bare).split('\n').sort(),
+    ['.agentlore/rules/keep-migrations-reversible.md', '.agentlore/rules/run-the-linter-before-committing.md'])
+  assert.equal(showAt(bare, branch, 'CLAUDE.md'), showAt(bare, 'main', 'CLAUDE.md'))
   // the PR is mergeable: merging it into main has no conflicts
   assert.equal(git(['merge-tree', '--write-tree', 'main', branch], bare).split('\n').length, 1)
+})
+
+test('two developers\' PRs never conflict: neither carries the generated files', () => {
+  const { dir, root, bare, env } = makeRepo(base)
+  const bob = join(dir, 'bob')
+  git(['clone', '-q', bare, bob], dir)
+  git(['config', 'user.name', 'Bob Builder'], bob)
+  git(['config', 'remote.origin.url', 'https://github.com/acme/app.git'], bob)
+  git(['config', `url.${bare}.insteadOf`, 'https://github.com/acme/app.git'], bob)
+  addCandidate(root, candidate('Run the linter before committing', 'Run pnpm lint before every commit.'))
+  assert.equal(cli(['promote'], { cwd: root, env }).status, 0)
+  addCandidate(bob, candidate('Keep migrations reversible', 'Every database migration needs a working down step.', { author: 'Bob Builder' }))
+  const b = cli(['promote'], { cwd: bob, env })
+  assert.equal(b.status, 0, b.stderr)
+  const [alice, bobs] = ['alice-example', 'bob-builder'].map((s) => String(remoteBranches(bare).find((x) => x.startsWith(`agentlore/${s}-`))))
+  // Alice's PR merges first (a fast-forward here); Bob's still merges cleanly on top
+  git(['update-ref', 'refs/heads/main', alice], bare)
+  const merged = git(['merge-tree', '--write-tree', 'main', bobs], bare).split('\n')
+  assert.equal(merged.length, 1, `conflict: ${merged.join(' ')}`)
 })
 
 test('without a working gh the branch is pushed and the compare URL printed', () => {
@@ -280,6 +332,72 @@ test('without a working gh the branch is pushed and the compare URL printed', ()
   const branch = String(remoteBranches(bare).find((b) => b.startsWith('agentlore/')))
   assert.match(r.stdout, new RegExp(`open a PR: https://github\\.com/acme/app/compare/main\\.\\.\\.${branch.replace(/\//g, '\\/')}\\?expand=1`))
   assert.equal(loadState(root).openPr, '')
+})
+
+/** @param {string} s */
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+test('without a working gh, promote keeps adding to the same branch; once it is merged a new one starts', () => {
+  const { root, bare, env } = makeRepo(base)
+  const noGh = { ...env, FAKE_GH_FAIL: '1' }
+  addCandidate(root, candidate('Run the linter before committing', 'Run pnpm lint before every commit.'))
+  const first = cli(['promote'], { cwd: root, env: noGh })
+  assert.equal(first.status, 0, first.stderr)
+  const branch = String(remoteBranches(bare).find((b) => b.startsWith('agentlore/')))
+  assert.equal(loadState(root).openBranch, branch)
+
+  addCandidate(root, candidate('Keep migrations reversible', 'Every database migration needs a working down step.'))
+  const dry = cli(['promote', '--dry-run'], { cwd: root, env: noGh })
+  assert.match(dry.stdout, new RegExp(`would promote 1 learning from Alice Example to your branch ${esc(branch)}`))
+  assert.match(dry.stdout, /gh not available: your branch .* would get them/)
+  const second = cli(['promote'], { cwd: root, env: noGh })
+  assert.equal(second.status, 0, second.stderr)
+  assert.match(second.stdout, new RegExp(`added 1 learning to your branch ${esc(branch)}`))
+  assert.match(second.stdout, new RegExp(`open its PR, or find the one already open: https://github\\.com/acme/app/compare/main\\.\\.\\.${esc(branch)}\\?expand=1`))
+  assert.deepEqual(remoteBranches(bare).filter((b) => b.startsWith('agentlore/')), [branch])
+  assert.equal(git(['rev-list', '--count', `main..${branch}`], bare), '2')
+
+  // the branch is merged into main: the next learning goes on a fresh branch from main
+  git(['update-ref', 'refs/heads/main', branch], bare)
+  addCandidate(root, candidate('Write structured logs', 'Log JSON lines, never free text.'))
+  const third = cli(['promote'], { cwd: root, env: noGh })
+  assert.equal(third.status, 0, third.stderr)
+  assert.match(third.stdout, /pushed 1 learning to the branch agentlore\/alice-example-/)
+  const tip = String(loadState(root).openBranch)
+  assert.deepEqual(git(['diff', '--name-only', `main...${tip}`], bare).split('\n'), ['.agentlore/rules/write-structured-logs.md'])
+})
+
+test('promote --dry-run --verbose prints the scrubbed text that would leave the machine', () => {
+  const { root, env } = makeRepo(base)
+  addCandidate(root, candidate('Ask before changing the runner', 'Ask dana.reviewer@example.com before changing the CI runner.'))
+  addCandidate(root, candidate('Use pnpm, not npm', 'Use pnpm for every install and every script.')) // matches use-pnpm: seen +1
+  const r = cli(['promote', '--dry-run', '--verbose'], { cwd: root, env })
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /new rule\s+Ask before changing the runner/)
+  assert.match(r.stdout, /^ {6}Ask \[email\] before changing the CI runner\.$/m)
+  assert.doesNotMatch(r.stdout, /dana\.reviewer/)
+  assert.match(r.stdout, /seen \+1 \(now 2\)\s+Use pnpm, not npm[^\n]*\n {6}\(only your name is added; this learning's text stays on this machine\)/)
+  assert.match(r.stdout, /dry run: nothing was written$/m)
+  const plain = cli(['promote', '--dry-run'], { cwd: root, env })
+  assert.doesNotMatch(plain.stdout, /Ask \[email\]/)
+  assert.match(plain.stdout, /--verbose shows the text that would leave this machine/)
+  const json = JSON.parse(cli(['promote', '--dry-run', '--json'], { cwd: root, env }).stdout)
+  assert.equal(json.items.find((/** @type {any} */ i) => i.action === 'new').text, 'Ask [email] before changing the CI runner.')
+})
+
+test('the PR body shows each item as agents read it, at most 600 characters, with nothing rendered', async () => {
+  const { prBody, previews, codeSpan } = await import('../src/commands/promote.js')
+  const item = (/** @type {Record<string, any>} */ o) => ({ fingerprint: 'f', kind: 'rule', action: 'new', id: 'x', title: 'T', file: '.agentlore/rules/x.md', tool: 'claude-code', source: 'memory', text: '', line: '- T.', ...o })
+  assert.equal(codeSpan('use `pnpm` here'), '``use `pnpm` here``')
+  assert.equal(codeSpan('`edge`'), '`` `edge` ``')
+  const long = previews([item({ line: `- Ping @platform-team <b>now</b>. ${'word '.repeat(200)}` })])
+  const shown = long.split('\n').at(-1)
+  assert.match(shown, /^- `Ping @platform-team <b>now<\/b>\. word/)
+  assert.ok(shown.length <= 600 + 4, String(shown.length))
+  assert.match(shown, /…`$/)
+  assert.equal(previews([item({ action: 'known' })]), '')
+  const body = prBody([item({ line: '- Known thing.', action: 'known' })], 'Alice', {})
+  assert.doesNotMatch(body, /What agents will read/)
 })
 
 test('without a remote, promote commits to a local branch and keeps the checkout', () => {
@@ -369,9 +487,11 @@ test('prune --pr deletes expired rules on a branch with a PR, through the same w
   assert.deepEqual(checkout(root), before)
   assert.ok(existsSync(join(root, '.agentlore', 'rules', 'old-flag.md')))
   const branch = String(remoteBranches(bare).find((b) => b.startsWith('agentlore/prune-')))
-  assert.equal(git(['diff', '--name-status', `main...${branch}`, '--', '.agentlore'], bare), 'D\t.agentlore/rules/old-flag.md')
+  // only .agentlore/ changes: the instruction files are regenerated after the merge, like for promote's PRs
+  assert.equal(git(['diff', '--name-status', `main...${branch}`], bare), 'D\t.agentlore/rules/old-flag.md')
   const pr = ghPrs(env)[0]
   assert.equal(pr.title, 'agentlore: prune 1 rule')
+  assert.match(pr.body, /The agent instruction files are regenerated after the merge\./)
   assert.match(pr.body, /\| `old-flag` \| expired \| `\.agentlore\/rules\/old-flag\.md` \|/)
   // a second run reuses the open prune PR, whose branch already deletes the rule: nothing new, no second PR
   const again = cli(['prune', '--pr'], { cwd: root, env })

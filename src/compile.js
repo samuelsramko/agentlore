@@ -8,7 +8,7 @@ import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { asList, decisionSummary, isActiveDecision, isActiveRule, loadDecisions, loadRules } from './model.js'
 import { stripHidden } from './unicode.js'
-import { slugify, writeFileAtomic } from './util.js'
+import { normalize, safeWrite, slugify } from './util.js'
 
 export const BEGIN = '<!-- agentlore:begin -->'
 export const END = '<!-- agentlore:end -->'
@@ -30,6 +30,9 @@ const BLOCK_TARGETS = /** @type {Record<string, string>} */ ({
   agents: 'AGENTS.md',
   copilot: '.github/copilot-instructions.md',
 })
+
+/** True for a file agentlore owns only between the markers (CLAUDE.md, AGENTS.md, copilot). @param {string} rel */
+export const isBlockFile = (rel) => Object.values(BLOCK_TARGETS).includes(rel)
 
 /**
  * One line of rendered text: hidden characters (controls, bidi, zero-width, variation selectors...) removed,
@@ -54,13 +57,51 @@ export function ruleScopes(r) {
 /** @param {import('./model.js').Item} r */
 const scopeKey = (r) => (ruleScopes(r) || []).join(',')
 
-/** @param {import('./model.js').Item} r */
+/** A lowercase word after one of these is not a sentence start ("e.g. the lockfile"). */
+const ABBREVIATION = /(?:^|[\s(])(?:e\.g|i\.e|etc|vs|cf|approx|incl|al|resp|ca|fig|no|nr)\.$/i
+/**
+ * Lowercase words that start a sentence when text was glued on without a capital (a memory's "How to apply:" text:
+ * "...reverses it. when writing a migration, check..."). Only these are capitalized, so a tool or file name that
+ * starts a sentence ("npm ci is not allowed", "pnpm-lock.yaml is committed") stays as written.
+ */
+const STARTERS = new Set(('a an the this that these those it its they their there here we you your our ' +
+  'when whenever before after if unless while once until since because so then also otherwise instead ' +
+  'only always never do does don\'t dont use run check prefer avoid keep add put write read call ask try note ' +
+  'remember ensure include for in on at to with from by as but and or not no every each all any some most both ' +
+  'other how what where which who why').split(' '))
+
+/**
+ * Capitalizes sentence starts that are plain lowercase words from STARTERS, outside `code spans`.
+ * @param {string} text
+ */
+export function capitalizeSentences(text) {
+  return String(text).split(/(`+[^`]*`+)/).map((part, i) => (i % 2 ? part : part.replace(
+    /(^|[.!?]\s+)([a-z][a-z']*)(?=[\s,;:]|$)/g,
+    (m, lead, word, at) => {
+      if (!lead && (i > 0 || at > 0)) return m // only the very start of the text counts without punctuation
+      if (lead && ABBREVIATION.test(part.slice(0, at + 1))) return m
+      return STARTERS.has(word) ? lead + word[0].toUpperCase() + word.slice(1) : m
+    },
+  ))).join('')
+}
+
+/** True when `body` already starts with the words of `title` ("Use pnpm" / "Use pnpm for every install."). @param {string} body @param {string} title */
+export function startsWithTitle(body, title) {
+  const t = normalize(title)
+  const b = normalize(body)
+  return Boolean(t) && (b === t || b.startsWith(`${t} `))
+}
+
+/**
+ * One rule as agents read it: "(scopes) Title. Body", without the title when the body already starts with it.
+ * @param {import('./model.js').Item} r
+ */
 export function ruleLine(r) {
   const scopes = ruleScopes(r) || []
-  const title = sentence(r.data.title || r.id)
-  const body = inline(r.body)
+  const body = capitalizeSentences(inline(r.body))
+  const title = body && startsWithTitle(body, inline(r.data.title || r.id)) ? '' : sentence(r.data.title || r.id)
   const scope = scopes.length ? `(${scopes.join(', ')}) ` : ''
-  return `- ${scope}${title}${body ? ' ' + body : ''}`
+  return `- ${scope}${[title, body].filter(Boolean).join(' ')}`
 }
 
 /**
@@ -90,9 +131,12 @@ function model(root, on = new Date().toISOString().slice(0, 10)) {
   const globalRules = rules.filter((r) => !scopeKey(r)).sort((a, b) => a.id.localeCompare(b.id))
   const scopedRules = rules.filter((r) => scopeKey(r))
     .sort((a, b) => scopeKey(a).localeCompare(scopeKey(b)) || a.id.localeCompare(b.id))
-  const decisions = loadDecisions(root).filter((d) => isActiveDecision(d) && decisionNumber(d))
+  const all = loadDecisions(root)
+  const decisions = all.filter((d) => isActiveDecision(d) && decisionNumber(d))
     .sort((a, b) => decisionNumber(a).localeCompare(decisionNumber(b)))
-  return { globalRules, scopedRules, decisions }
+  // Decisions a reviewer set to `proposed` to keep them out of the instructions (compile says how many).
+  const proposed = all.filter((d) => String(d.data.status ?? '') === 'proposed').length
+  return { globalRules, scopedRules, decisions, proposed }
 }
 
 /** @param {{ globalRules: any[], scopedRules: any[], decisions: any[] }} m @param {{ scoped?: boolean }} [opts] */
@@ -159,9 +203,11 @@ export function extractBlock(text) {
 /** @param {string} file */
 const read = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '')
 
-/** Desired contents for every file of every target. @param {string} root @param {any} config @returns {Map<string, string|null>} null = delete */
-function desired(root, config) {
-  const m = model(root)
+/**
+ * Desired contents for every file of every target. @param {string} root @param {any} config
+ * @param {ReturnType<typeof model>} [m] @returns {Map<string, string|null>} null = delete
+ */
+function desired(root, config, m = model(root)) {
   const full = renderModel(m)
   /** @type {Map<string, string|null>} */
   const out = new Map()
@@ -196,11 +242,15 @@ function desired(root, config) {
 }
 
 /**
+ * Writes every target (or, with `check`, only reports what is out of date). Files are written with `safeWrite`, so an
+ * in-repo symlink (CLAUDE.md -> AGENTS.md) is written at its target and stays a link; one leaving the repo is refused.
+ * `proposed` counts the decisions with `status: proposed`, which do not compile.
  * @param {string} root @param {any} config @param {{ check?: boolean }} [opts]
- * @returns {{ targets: Array<{ target: string, file: string, changed: boolean }>, outOfDate: string[], written: string[], lines: number, warnings: string[] }}
+ * @returns {{ targets: Array<{ target: string, file: string, changed: boolean }>, outOfDate: string[], written: string[], lines: number, warnings: string[], proposed: number }}
  */
 export function compile(root, config, opts = {}) {
-  const want = desired(root, config)
+  const m = model(root)
+  const want = desired(root, config, m)
   const outOfDate = []
   const written = []
   const targets = []
@@ -214,11 +264,11 @@ export function compile(root, config, opts = {}) {
     outOfDate.push(rel)
     if (opts.check) continue
     if (content === null) rmSync(file, { force: true })
-    else writeFileAtomic(file, content)
+    else safeWrite(root, rel, content)
     written.push(rel)
   }
-  const { lines } = renderBlock(root, config)
+  const lines = renderModel(m).split('\n').length
   const max = config?.budget?.maxLines ?? 200
   const warnings = lines > max ? [`team context is ${lines} lines, over the budget of ${max}; prune or merge rules`] : []
-  return { targets, outOfDate, written, lines, warnings }
+  return { targets, outOfDate, written, lines, warnings, proposed: m.proposed }
 }
