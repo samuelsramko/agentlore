@@ -30,13 +30,19 @@ Sets up agentlore in this repo: .agentlore/, the Claude Code hooks in
   --ci                add the workflow even when origin is not on GitHub`,
   },
   compile: {
-    flags: ['check'],
+    flags: ['check', 'base', 'pr'],
     args: 0,
-    usage: `Usage: agentlore compile [--check] [--json]
+    usage: `Usage: agentlore compile [--check [--base <ref>]] [--pr] [--json]
 
 Writes the rules and decisions in .agentlore/ into CLAUDE.md, AGENTS.md and the
 other configured targets. Text outside the agentlore markers is kept.
-  --check   write nothing; exit 1 if a file is out of date (used in CI)`,
+  --check        write nothing; exit 1 if a file is out of date
+  --base <ref>   with --check (pull requests in CI): files this change leaves as
+                 they are on <ref> pass even when behind .agentlore/; only a
+                 generated block edited by hand fails
+  --pr           compile origin/<base> and open or update one pull request with
+                 only the regenerated files (CI, after a merge); it is closed
+                 when the files are current`,
   },
   capture: {
     flags: ['source', 'transcript', 'auto'],
@@ -50,13 +56,15 @@ Collects what your coding agents learned on this machine into your private inbox
   --auto               background mode: print nothing, always exit 0`,
   },
   promote: {
-    flags: ['dry-run', 'auto'],
+    flags: ['dry-run', 'auto', 'verbose'],
     args: 0,
-    usage: `Usage: agentlore promote [--dry-run] [--auto] [--json]
+    usage: `Usage: agentlore promote [--dry-run] [--verbose] [--auto] [--json]
 
 Opens a draft pull request with the learnings in your inbox, or adds them to your
 open one. Merging the PR approves them. The hooks run this for you after sessions.
+The PR changes only .agentlore/; the instruction files are regenerated after the merge.
   --dry-run  show what would be promoted; write and push nothing
+  --verbose  also print the scrubbed text of each new learning (what leaves this machine)
   --auto     background mode: silent, respects promote.auto and promote.minIntervalHours`,
   },
   drift: {

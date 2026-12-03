@@ -24,14 +24,24 @@ if (args[0] === 'pr' && (args[1] === 'create' || args[1] === 'list') && process.
 if (args[0] === 'pr' && args[1] === 'create' && process.env.FAKE_GH_NO_LABEL && args.includes('--label')) {
   process.stderr.write("could not add label: 'agentlore' not found\\n"); process.exit(1)
 }
+if (args[0] === 'pr' && args[1] === 'create' && process.env.FAKE_GH_NO_ACTIONS_PR) {
+  process.stderr.write('pull request create failed: GraphQL: GitHub Actions is not permitted to create or approve pull requests (createPullRequest)\\n'); process.exit(1)
+}
 if (args[0] === 'pr' && args[1] === 'create') {
-  const pr = { number: prs.length + 1, url: 'https://github.com/acme/app/pull/' + (prs.length + 1), headRefName: val('--head'), title: val('--title'), body: val('--body') }
+  const pr = { number: prs.length + 1, url: 'https://github.com/acme/app/pull/' + (prs.length + 1), headRefName: val('--head'), baseRefName: val('--base'), title: val('--title'), body: val('--body'), draft: args.includes('--draft'), state: 'open' }
   prs.push(pr)
   fs.writeFileSync(file, JSON.stringify(prs))
   process.stdout.write(pr.url + '\\n')
 } else if (args[0] === 'pr' && args[1] === 'list') {
   const head = val('--head')
-  process.stdout.write(JSON.stringify(prs.filter((p) => !head || p.headRefName === head).map(({ number, url, headRefName }) => ({ number, url, headRefName }))) + '\\n')
+  const open = val('--state') === 'open'
+  process.stdout.write(JSON.stringify(prs.filter((p) => (!head || p.headRefName === head) && (!open || p.state !== 'closed')).map(({ number, url, headRefName }) => ({ number, url, headRefName }))) + '\\n')
+} else if (args[0] === 'pr' && args[1] === 'close') {
+  const pr = prs.find((p) => p.url === args[2])
+  if (!pr) process.exit(1)
+  pr.state = 'closed'
+  pr.closeComment = val('--comment')
+  fs.writeFileSync(file, JSON.stringify(prs))
 } else if (args[0] === 'pr' && args[1] === 'view') {
   const pr = prs.find((p) => p.url === args[2])
   if (!pr) process.exit(1)
@@ -72,7 +82,7 @@ export function isolate(name) {
     GIT_CONFIG_NOSYSTEM: '1',
     PATH: `${bin}:${process.env.PATH}`,
   })
-  for (const k of ['AGENTLORE_BACKGROUND', 'CLAUDE_PROJECT_DIR', 'FAKE_GH_FAIL', 'FAKE_GH_NO_LABEL', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete process.env[k]
+  for (const k of ['AGENTLORE_BACKGROUND', 'CLAUDE_PROJECT_DIR', 'FAKE_GH_FAIL', 'FAKE_GH_NO_LABEL', 'FAKE_GH_NO_ACTIONS_PR', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete process.env[k]
   return { base }
 }
 

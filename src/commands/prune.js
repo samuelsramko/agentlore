@@ -163,7 +163,7 @@ export function pruneInPlace(root, config, r) {
 /** PR body for `prune --pr`: ids and paths only. @param {Array<{ id: string, file: string, reason: string }>} deleted */
 export function prunePrBody(deleted) {
   return [
-    `\`agentlore prune --pr\` deletes ${plural(deleted.length, 'expired or duplicate rule')} from \`.agentlore/\` and recompiles the agent instruction files.`,
+    `\`agentlore prune --pr\` deletes ${plural(deleted.length, 'expired or duplicate rule')} from \`.agentlore/\`. The agent instruction files are regenerated after the merge.`,
     '',
     '| Rule | Why | File |',
     '|---|---|---|',

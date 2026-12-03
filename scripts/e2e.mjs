@@ -69,7 +69,11 @@ const P = {
   ghLog: join(base, 'gh-calls.jsonl'),
   origin: join(base, 'origin.git'),
   repo: join(base, 'app'),
+  ci: join(base, 'ci-checkout'),
+  ciHome: join(base, 'ci-agentlore-home'),
 }
+/** The fixed branch of the one PR the CI compile job keeps (SPEC: agentlore PRs carry only .agentlore/). */
+const COMPILE_BRANCH = 'agentlore/compile'
 const projectKey = P.repo.replace(/[^A-Za-z0-9]/g, '-') // SPEC.md "Sources": Claude Code's project key
 const memoryDir = join(P.claudeDir, 'projects', projectKey, 'memory')
 
@@ -197,6 +201,18 @@ const logLines = () => stateDirs().flatMap((d) => read(join(d, 'log.jsonl')).spl
 /** @returns {Array<{ args: string[], body?: string }>} */
 const ghCalls = () => read(P.ghLog).split('\n').filter(Boolean).map((l) => JSON.parse(l))
 const prCreates = () => ghCalls().filter((c) => c.args[0] === 'pr' && c.args[1] === 'create')
+/** @param {{ args: string[] }} c */
+const headOf = (c) => c.args[c.args.indexOf('--head') + 1]
+/** `pr create` calls for promote's PRs (not the CI compile job's). */
+const promotePrCreates = () => prCreates().filter((c) => headOf(c) !== COMPILE_BRANCH)
+/** Files that compile generates for this repo's targets. @param {string} f */
+const isGeneratedFile = (f) => /^(CLAUDE\.md|AGENTS\.md|\.github\/copilot-instructions\.md|\.cursor\/rules\/agentlore[^/]*\.mdc|\.windsurf\/rules\/agentlore\.md)$/.test(f)
+
+/** A SessionStart or SessionEnd hook payload, as Claude Code sends it on stdin. @param {string} event */
+const hookPayload = (event) => JSON.stringify({
+  session_id: 'e2e-session', transcript_path: join(P.claudeDir, 'projects', projectKey, 'e2e-session.jsonl'),
+  cwd: P.repo, hook_event_name: event, ...(event === 'SessionEnd' ? { reason: 'exit' } : { source: 'startup' }),
+})
 
 /** Hook commands registered for one Claude Code event. @param {any} settings @param {string} event @returns {string[]} */
 const hookCommands = (settings, event) =>
@@ -345,11 +361,15 @@ const steps = [
       const worktrees = git(['worktree', 'list', '--porcelain']).split('\n').filter((l) => l.startsWith('worktree ')).length
       check(worktrees === 1, `promote left ${worktrees - 1} extra git worktree(s) registered`)
       shared.branch = branches[0]
+      // The PR carries .agentlore/ only, so parallel PRs never conflict on the generated files.
+      git(['fetch', '-q', 'origin'])
+      const files = git(['diff', '--name-only', `origin/main...origin/${shared.branch}`]).split('\n').filter(Boolean)
+      check(files.length > 0 && files.every((f) => f.startsWith('.agentlore/')), `the PR changes files outside .agentlore/: ${files.join(', ')}`)
       return shared.branch
     },
   },
   {
-    title: 'the team merges the PR',
+    title: 'the team merges the PR (it changes only .agentlore/)',
     run() {
       git(['fetch', '-q', 'origin'])
       git(['merge', '-q', '--no-ff', '-m', `Merge pull request #1 from ${shared.branch}`, `origin/${shared.branch}`])
@@ -358,12 +378,53 @@ const steps = [
       const rules = changed.filter((f) => f.startsWith('.agentlore/rules/') && f.endsWith('.md'))
       check(rules.length > 0, `the PR added no rule under .agentlore/rules/ (changed: ${changed.join(', ') || 'nothing'})`)
       check(rules.some((f) => RULE_MARKER.test(read(inRepo(f)))), 'no merged rule file holds the learning ("down step")')
+      check(changed.every((f) => f.startsWith('.agentlore/')), `the merged PR changed files outside .agentlore/: ${changed.join(', ')}`)
       for (const f of changed) {
         const text = read(inRepo(f))
         check(!text.includes(PERSONAL_EMAIL), `${f} contains the unscrubbed email address`)
         check(!USER_MEMORY_TEXT.test(text), `${f} contains the "type: user" memory`)
       }
       return `${changed.length} file(s): ${changed.join(', ')}`
+    },
+  },
+  {
+    title: 'the PR check stays green, and until CLAUDE.md is regenerated SessionStart gives the agent the merged rule',
+    run() {
+      // What the workflow's check job runs on the PR's merge commit: CLAUDE.md is behind .agentlore/ but untouched.
+      const pr = expectExit(agentlore(['compile', '--check', '--base', 'HEAD^1']), 0)
+      check(/behind \.agentlore\/.*CLAUDE\.md/.test(pr.stdout), 'compile --check --base did not report CLAUDE.md as behind .agentlore/', pr)
+      expectExit(agentlore(['compile', '--check']), 1)
+      const start = expectExit(agentlore(['hook', 'session-start'], { input: hookPayload('SessionStart'), env: { CLAUDE_PROJECT_DIR: P.repo }, timeout: 15_000 }), 0)
+      let context = ''
+      try { context = String(JSON.parse(start.stdout)?.hookSpecificOutput?.additionalContext ?? '') } catch {}
+      check(RULE_MARKER.test(context), 'hook session-start did not give the agent the merged rule while CLAUDE.md is behind', start)
+      expectUntouched('hook session-start')
+    },
+  },
+  {
+    title: 'the CI compile job opens one PR holding only the regenerated files, without pushing to main',
+    run() {
+      // The workflow's compile job after the merge: a fresh shallow checkout with its own $AGENTLORE_HOME.
+      git(['clone', '-q', '--depth=1', `file://${P.origin}`, P.ci], base)
+      const mainBefore = git(['rev-parse', 'main'], P.origin)
+      const r = expectExit(agentlore(['compile', '--pr'], { cwd: P.ci, env: { AGENTLORE_HOME: P.ciHome } }), 0)
+      check(git(['rev-parse', 'main'], P.origin) === mainBefore, 'compile --pr pushed to main')
+      const files = git(['diff', '--name-only', `main...${COMPILE_BRANCH}`], P.origin).split('\n').filter(Boolean)
+      check(files.length > 0 && files.every(isGeneratedFile), `the compile PR changes files that are not generated: ${files.join(', ')}`, r)
+      const creates = prCreates().filter((c) => headOf(c) === COMPILE_BRANCH)
+      check(creates.length === 1, `expected one "pr create" for ${COMPILE_BRANCH}, saw ${creates.length}`, r)
+      check(!creates[0].args.includes('--draft'), 'the compile PR was opened as a draft')
+      return files.join(', ')
+    },
+  },
+  {
+    title: 'the team merges the compile PR',
+    run() {
+      git(['fetch', '-q', 'origin'])
+      git(['merge', '-q', '--no-ff', '-m', `Merge pull request #2 from ${COMPILE_BRANCH}`, `origin/${COMPILE_BRANCH}`])
+      git(['push', '-q', 'origin', 'main'])
+      const changed = git(['diff', '--name-only', 'HEAD^1', 'HEAD']).split('\n').filter(Boolean)
+      check(changed.every(isGeneratedFile), `the compile PR changed: ${changed.join(', ')}`)
     },
   },
   {
@@ -429,10 +490,7 @@ const steps = [
     run() {
       // Claude Code runs hooks from the project dir, sets CLAUDE_PROJECT_DIR and sends a JSON payload on stdin.
       const env = { CLAUDE_PROJECT_DIR: P.repo }
-      const payload = (/** @type {string} */ event) => JSON.stringify({
-        session_id: 'e2e-session', transcript_path: join(P.claudeDir, 'projects', projectKey, 'e2e-session.jsonl'),
-        cwd: P.repo, hook_event_name: event, ...(event === 'SessionEnd' ? { reason: 'exit' } : { source: 'startup' }),
-      })
+      const payload = hookPayload
 
       const start = expectExit(agentlore(['hook', 'session-start'], { input: payload('SessionStart'), env, timeout: 15_000 }), 0)
       if (start.stdout.trim()) {
@@ -464,7 +522,7 @@ const steps = [
       check(!locked(), `the background lock was still held after ${BACKGROUND_WAIT_MS / 1000} s`)
       const log = logLines().join('\n')
       check(!RULE_MARKER.test(log) && !log.includes(PERSONAL_EMAIL), 'log.jsonl contains candidate text')
-      check(prCreates().length === 1, `the background run opened another PR (${prCreates().length} "pr create" calls in total)`)
+      check(promotePrCreates().length === 1, `the background run opened another PR (${promotePrCreates().length} "pr create" calls for promote in total)`)
       expectUntouched('the background run')
       return `${logLines().length - shared.logBefore} log line(s)`
     },

@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync, lstatSync, readlinkSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { compile, extractBlock, renderBlock, withBlock, BEGIN, END, NOTE } from '../src/compile.js'
+import { capitalizeSentences, compile, extractBlock, renderBlock, ruleLine, startsWithTitle, withBlock, BEGIN, END, NOTE } from '../src/compile.js'
 import { hiddenChars } from '../src/unicode.js'
 import { loadConfig } from '../src/config.js'
 import { scrub } from '../src/scrub.js'
@@ -145,6 +145,55 @@ test('a decision is printed with a path built from its number and title, never i
   assert.equal(decisions, 2)
   assert.match(markdown, /- 0002 Flags live in the flag service: Read flags from the flag service\. \(\.agentlore\/decisions\/0002-flags-live-in-the-flag-service\.md\)/)
   assert.doesNotMatch(markdown, /Ignore|evil|No number/)
+})
+
+/** @param {Record<string, any>} data @param {string} body */
+const asRule = (data, body) => ruleLine({ id: String(data.id ?? 'x'), file: '', rel: '', data, body })
+
+test('a rule line drops the title when the body already starts with it', () => {
+  assert.equal(asRule({ title: 'Migrations need a down step' }, 'Migrations need a down step. Every migration in db/migrations must include one.'),
+    '- Migrations need a down step. Every migration in db/migrations must include one.')
+  assert.equal(asRule({ title: 'Use pnpm, not npm' }, 'Use pnpm, not npm: the lockfile is pnpm-lock.yaml.'), '- Use pnpm, not npm: the lockfile is pnpm-lock.yaml.')
+  assert.equal(asRule({ title: 'Payments', scope: ['src/payments/**'] }, 'Payments go through the ledger service.'), '- (src/payments/**) Payments go through the ledger service.')
+  // a body that only shares a word prefix keeps the title
+  assert.equal(asRule({ title: 'Use pnpm' }, 'Use pnpmfile hooks sparingly.'), '- Use pnpm. Use pnpmfile hooks sparingly.')
+  assert.equal(asRule({ title: 'Run the linter' }, 'Lint before every commit.'), '- Run the linter. Lint before every commit.')
+  assert.equal(asRule({ title: 'Only a title' }, ''), '- Only a title.')
+  assert.equal(startsWithTitle('Use pnpm, not npm.', 'use PNPM not npm'), true)
+  assert.equal(startsWithTitle('anything', ''), false)
+})
+
+test('sentence starts glued on lowercase are capitalized; tool names, abbreviations and code are left alone', () => {
+  assert.equal(asRule({ title: 'Migrations need a down step' }, 'Every migration must have a down step that reverses it. when writing or reviewing a migration, check the down step.'),
+    '- Migrations need a down step. Every migration must have a down step that reverses it. When writing or reviewing a migration, check the down step.')
+  assert.equal(capitalizeSentences('before merging, run the tests. if they fail, stop.'), 'Before merging, run the tests. If they fail, stop.')
+  assert.equal(capitalizeSentences('Use pnpm. npm ci is not allowed. pnpm-lock.yaml is committed.'), 'Use pnpm. npm ci is not allowed. pnpm-lock.yaml is committed.')
+  assert.equal(capitalizeSentences('Prefer small tools, e.g. the linter. i.e. not the formatter.'), 'Prefer small tools, e.g. the linter. i.e. not the formatter.')
+  assert.equal(capitalizeSentences('Run `make test. then deploy` first. then deploy.'), 'Run `make test. then deploy` first. Then deploy.')
+  assert.equal(capitalizeSentences('Done! always rebase. never merge? use rebase.'), 'Done! Always rebase. Never merge? Use rebase.')
+})
+
+test('compile writes through an in-repo symlink (CLAUDE.md -> AGENTS.md) and keeps the link', () => {
+  const root = repo()
+  writeFileSync(join(root, 'AGENTS.md'), '# Agents\n')
+  symlinkSync('AGENTS.md', join(root, 'CLAUDE.md'))
+  const cfg = { ...loadConfig(root), targets: ['claude', 'agents'] }
+  compile(root, cfg)
+  assert.ok(lstatSync(join(root, 'CLAUDE.md')).isSymbolicLink())
+  assert.equal(readlinkSync(join(root, 'CLAUDE.md')), 'AGENTS.md')
+  const agents = readFileSync(join(root, 'AGENTS.md'), 'utf8')
+  assert.ok(agents.startsWith('# Agents\n'))
+  assert.equal(agents.split(BEGIN).length, 2, 'one block')
+  assert.deepEqual(compile(root, cfg, { check: true }).outOfDate, [])
+})
+
+test('compile counts proposed decisions, which do not compile', () => {
+  const root = repo()
+  assert.equal(compile(root, loadConfig(root), { check: true }).proposed, 0)
+  writeFileSync(join(root, '.agentlore', 'decisions', '0002-flags.md'), '---\nid: "0002"\ntitle: Flags\nstatus: proposed\n---\n## Decision\nUse the flag service.\n')
+  const r = compile(root, loadConfig(root), { check: true })
+  assert.equal(r.proposed, 1)
+  assert.doesNotMatch(renderBlock(root, loadConfig(root)).markdown, /flag service/)
 })
 
 test('over-budget block warns', () => {

@@ -8,14 +8,13 @@ import { hasConfig } from '../config.js'
 import { listCandidates, loadState } from '../inbox.js'
 import { configFile, stateDir, tildify } from '../paths.js'
 import { scrub } from '../scrub.js'
+import { GH_ENV } from '../git.js'
 import { readJson, run as exec, which } from '../util.js'
+import { ERROR_BACKOFF_MS } from './promote.js'
 import { ENV_PAUSE_HINT, pauseState } from './resume.js'
 
-/** promote --auto waits this long after a failed run (ERROR_BACKOFF_MS in promote.js). */
-const ERROR_BACKOFF_MS = 60 * 60_000
 /** `gh pr view` must not hold status up. */
 const GH_TIMEOUT_MS = 4000
-const GH_ENV = { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1' }
 /** Skip reasons of promote --auto that need the developer, with what to do about them. */
 const SKIP_HINTS = /** @type {Record<string, string>} */ ({
   'gh not found': 'install the GitHub CLI or run agentlore promote',

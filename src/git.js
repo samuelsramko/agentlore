@@ -4,7 +4,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { devNull } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { compile } from './compile.js'
+import { compile, renderBlock } from './compile.js'
 import { loadConfig } from './config.js'
 import { stateDir } from './paths.js'
 import { pidAlive, resolveInside, run, which } from './util.js'
@@ -66,6 +66,19 @@ export const revParse = (cwd, ref) => value(git(['rev-parse', '--verify', '--qui
 
 /** @param {string} cwd @param {string} ref @param {string} path */
 export const fileExistsAt = (cwd, ref, path) => git(['cat-file', '-e', `${ref}:${path}`], cwd, { timeout: 5000 }).code === 0
+
+/**
+ * The content of `path` (relative to the repo root) at `ref`, or null when it is not there. A symlink gives its target
+ * path, as git stores it.
+ * @param {string} cwd @param {string} ref @param {string} path @returns {string | null}
+ */
+export function showFile(cwd, ref, path) {
+  const r = git(['cat-file', 'blob', `${ref}:${path}`], cwd, { timeout: 10_000 })
+  return r.code === 0 ? r.stdout : null
+}
+
+/** True when commit `a` is contained in `b` (merged into it). @param {string} cwd @param {string} a @param {string} b */
+export const isAncestor = (cwd, a, b) => git(['merge-base', '--is-ancestor', a, b], cwd, { timeout: 10_000 }).code === 0
 
 /** Adds a detached worktree at `startPoint` (no local branch is created; no checkout hooks run). @param {string} root @param {string} dir @param {string} startPoint */
 export const worktreeAdd = (root, dir, startPoint) =>
@@ -141,11 +154,11 @@ export function sweepWorktrees(root) {
 }
 
 /**
- * Why `dir` (a temporary worktree) must not be compiled or committed: a symlink anywhere under .agentlore/, or a
- * generated target that is a symlink leaving the worktree. '' when it is fine.
- * @param {string} dir
+ * Why `dir` (a temporary worktree) must not be compiled or committed: a symlink anywhere under .agentlore/, or (with
+ * `targets`, when compiling there) a generated target that is a symlink leaving the worktree. '' when it is fine.
+ * @param {string} dir @param {{ targets?: boolean }} [opts]
  */
-export function symlinkProblem(dir) {
+export function symlinkProblem(dir, opts = {}) {
   /** @param {string} rel @param {number} depth @returns {string} */
   const walk = (rel, depth) => {
     let st
@@ -157,6 +170,7 @@ export function symlinkProblem(dir) {
   }
   const link = walk('.agentlore', 0)
   if (link) return `${link} is a symlink; symlinks under .agentlore/ are not allowed`
+  if (opts.targets === false) return ''
   const targets = ['CLAUDE.md', 'AGENTS.md', '.github/copilot-instructions.md', '.cursor/rules/agentlore.mdc', '.windsurf/rules/agentlore.md']
   try { for (const f of readdirSync(join(dir, '.cursor', 'rules'))) if (/^agentlore.*\.mdc$/.test(f)) targets.push(`.cursor/rules/${f}`) } catch {}
   for (const rel of targets) {
@@ -264,7 +278,8 @@ export function compareUrl(remote, base, branch) {
 
 // --- gh -------------------------------------------------------------------------------------------------------------
 
-const GH_ENV = { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1' }
+/** The environment every gh call gets: no prompts, no update notices, no spinner or colour (status uses it too). */
+export const GH_ENV = Object.freeze({ GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1' })
 
 /** Runs gh without prompts. @param {string[]} args @param {string} cwd */
 export const gh = (args, cwd) => run('gh', args, { cwd, timeout: 60_000, env: GH_ENV })
@@ -284,22 +299,29 @@ export function newBranchName(prefix, slug, at = new Date()) {
   return `${prefix}${slug}-${s.slice(0, 4)}${s.slice(5, 7)}${s.slice(8, 10)}-${s.slice(11, 13)}${s.slice(14, 16)}`
 }
 
+/** True when `branch` is one of this author's agentlore branches, `<prefix><slug>-<YYYYMMDD-HHmm>`. @param {string} branch @param {string} prefix @param {string} slug */
+export const isAuthorBranch = (branch, prefix, slug) =>
+  new RegExp(`^${escapeRe(prefix)}${escapeRe(slug)}-\\d{8}-\\d{4}(-\\d+)?$`).test(String(branch ?? ''))
+
 /**
- * The open PR of the gh user whose branch is `<prefix><slug>-<YYYYMMDD-HHmm>`, if any.
- * @param {string} root @param {string} prefix @param {string} slug @returns {{ url: string, branch: string } | null}
+ * The open PR of the gh user whose branch is `<prefix><slug>-<YYYYMMDD-HHmm>`, if any. `ok` is false when gh could
+ * not answer (not logged in, offline), so "no open PR" and "unknown" can be told apart.
+ * @param {string} root @param {string} prefix @param {string} slug @returns {{ ok: boolean, pr: OpenPr | null }}
  */
-export function findOpenPr(root, prefix, slug) {
+export function lookupOpenPr(root, prefix, slug) {
   const r = gh(['pr', 'list', '--state', 'open', '--author', '@me', '--json', 'number,url,headRefName', '--limit', '100'], root)
-  if (r.code !== 0) return null
+  if (r.code !== 0) return { ok: false, pr: null }
   let list
-  try { list = JSON.parse(r.stdout) } catch { return null }
-  const re = new RegExp(`^${escapeRe(prefix)}${escapeRe(slug)}-\\d{8}-\\d{4}(-\\d+)?$`)
-  const pr = (Array.isArray(list) ? list : []).find((p) => p && typeof p.headRefName === 'string' && re.test(p.headRefName) && p.url)
-  return pr ? { url: String(pr.url), branch: pr.headRefName } : null
+  try { list = JSON.parse(r.stdout) } catch { return { ok: false, pr: null } }
+  const pr = (Array.isArray(list) ? list : []).find((p) => p && typeof p.headRefName === 'string' && isAuthorBranch(p.headRefName, prefix, slug) && p.url)
+  return { ok: true, pr: pr ? { url: String(pr.url), branch: pr.headRefName } : null }
 }
 
-/** @param {string} root @param {string} branch @returns {string} */
-function prForBranch(root, branch) {
+/** The open PR of the gh user whose branch is `<prefix><slug>-<YYYYMMDD-HHmm>`, if any. @param {string} root @param {string} prefix @param {string} slug */
+export const findOpenPr = (root, prefix, slug) => lookupOpenPr(root, prefix, slug).pr
+
+/** URL of the open PR whose head is `branch` ('' when none, or gh failed). @param {string} root @param {string} branch @returns {string} */
+export function prForBranch(root, branch) {
   const r = gh(['pr', 'list', '--state', 'open', '--head', branch, '--json', 'url', '--limit', '1'], root)
   try { return r.code === 0 ? String(JSON.parse(r.stdout)[0]?.url || '') : '' } catch { return '' }
 }
@@ -411,11 +433,14 @@ export function fetchBase(root, config, open = null) {
 /**
  * Changes `.agentlore/` on a branch and opens or updates a PR, without touching the user's checkout:
  * fetch the base, add a detached worktree under the state dir (at the open PR's branch merged with base, or at base),
- * run `fn(wt)`, compile, commit, push to `branchName` (or the open PR's branch), then `openOrUpdatePr`.
+ * run `fn(wt)`, commit `.agentlore/` only, push to `branchName` (or the open PR's branch), then `openOrUpdatePr`.
+ * The generated instruction files (CLAUDE.md, AGENTS.md...) are never part of these PRs, so two developers' PRs never
+ * conflict on them and a reviewer's edit to `.agentlore/` never makes them stale; `regeneratePr` (`compile --pr`, the
+ * CI job after a merge) updates them in one separate PR.
  * `fn` returns the commit message and PR texts, or null to stop without committing. Without an origin remote the
  * commit goes to a local branch `branchName`. The worktree is removed in every case (also on SIGTERM, SIGHUP and the
  * background watchdog, through `removeActiveWorktrees`; after a SIGKILL the next run's `sweepWorktrees` removes it).
- * Symlinks under .agentlore/, or generated targets linking out of the worktree, stop it before anything is committed.
+ * Symlinks under .agentlore/ stop it before anything is committed.
  * When the push to a new `branchName` is rejected (another run of this author pushed it first), nothing else is
  * pushed: the result is an error with `retryBranch` set, so the caller can fetch that branch and append to it.
  * @param {string} root @param {any} config @param {string} branchName
@@ -440,17 +465,18 @@ export async function withTempWorktree(root, config, branchName, fn, opts = {}) 
   try {
     const added = worktreeAdd(root, wt, start)
     if (added.code !== 0) return { ...res, error: `git worktree add failed: ${firstLine(added.stderr)}` }
-    // An open PR is first brought up to date with base, so another merged agentlore PR does not leave its generated
-    // blocks conflicting; any conflict outside generated files is left for the reviewer.
+    // An open PR is first brought up to date with base, so it is judged against the current rules (a branch from an
+    // older agentlore that still holds generated files takes base's side of them); any other conflict is left for the
+    // reviewer.
     if (open) mergeInto(wt, `refs/remotes/origin/${base}`, isGenerated, `agentlore: merge ${base}`, { sign })
-    let bad = symlinkProblem(wt)
+    let bad = symlinkProblem(wt, { targets: false })
     if (bad) return { ...res, error: `refusing to commit: ${bad}` }
     const change = await fn(wt, { base, open, remote })
     if (!change) return { ...res, status: 'none' }
-    const compiled = compile(wt, loadConfig(wt))
-    bad = symlinkProblem(wt)
+    bad = symlinkProblem(wt, { targets: false })
     if (bad) return { ...res, error: `refusing to commit: ${bad}` }
-    const c = commit(wt, ['.agentlore', ...compiled.written], change.message, { sign })
+    // Only .agentlore/: whatever `fn` compiled in the worktree (prune does) is dropped with it.
+    const c = commit(wt, ['.agentlore'], change.message, { sign })
     if (c.code === 1) return { ...res, status: 'none' }
     if (c.code !== 0) return { ...res, error: `git commit failed: ${firstLine(c.stderr)}` }
     if (!remote) {
@@ -467,7 +493,95 @@ export async function withTempWorktree(root, config, branchName, fn, opts = {}) 
       body: change.body, comment: change.comment, updateBody: change.updateBody,
       draft: opts.draft !== false, labels: opts.labels || [], gh: opts.gh ?? hasGh(),
     })
-    return { ...res, ...pr, branch, reused: pr.status === 'updated' }
+    return { ...res, ...pr, branch, reused: pr.status === 'updated' || Boolean(open) }
+  } finally {
+    worktreeRemove(root, wt)
+    active.delete(wt)
+  }
+}
+
+// --- the generated files, after a merge ------------------------------------------------------------------------------
+
+/**
+ * @typedef {{ status: 'error'|'current'|'closed'|'unchanged'|'created'|'updated'|'pushed', base: string, branch: string,
+ *   files: string[], prUrl: string, compareUrl: string, error: string }} RegenerateResult
+ * @typedef {{ files: string[], rules: number, decisions: number, lines: number }} Regenerated
+ */
+
+/**
+ * Fetches one branch of origin; in a shallow clone (a CI checkout) only its tip, so the fetch stays small.
+ * @param {string} root @param {string} branch
+ */
+function fetchTip(root, branch) {
+  const shallow = value(git(['rev-parse', '--is-shallow-repository'], root, { timeout: 5000 })) === 'true'
+  return git(['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', ...(shallow ? ['--depth=1'] : []), 'origin',
+    `+refs/heads/${branch}:refs/remotes/origin/${branch}`], root, { timeout: 120_000 })
+}
+
+/**
+ * Keeps ONE pull request with the regenerated instruction files (what `compile --pr` and the CI job after a merge run):
+ * compiles origin/<base> in a temporary worktree; when a generated file is out of date, commits only those files on
+ * `branch`, always rebuilt from the current base and pushed with --force-with-lease (so it never conflicts), and opens
+ * or updates the PR for it. When base is up to date, an open PR for `branch` is closed. The user's checkout is never
+ * touched. Without gh (or when it fails) the branch is still pushed and the compare URL returned.
+ * @param {string} root @param {any} config
+ * @param {{ branch: string, message: string, title: string, body: (r: Regenerated) => string, closeComment: string,
+ *   labels?: string[], gh?: boolean, sign?: boolean }} o
+ * @returns {Promise<RegenerateResult>}
+ */
+export async function regeneratePr(root, config, o) {
+  /** @type {RegenerateResult} */
+  const res = { status: 'error', base: '', branch: o.branch, files: [], prUrl: '', compareUrl: '', error: '' }
+  if (!originUrl(root)) return { ...res, error: 'no origin remote; run agentlore compile and commit the result instead' }
+  const prepared = fetchBase(root, config)
+  if (prepared.error) return { ...res, error: prepared.error }
+  const { remote, base, start } = prepared
+  res.base = base
+  if (!fileExistsAt(root, start, '.agentlore/config.json')) return { ...res, error: `agentlore is not set up on origin/${base} yet` }
+  const useGh = o.gh ?? hasGh()
+  const pushed = fetchTip(root, o.branch).code === 0 ? revParse(root, `refs/remotes/origin/${o.branch}`) : ''
+  const open = useGh ? prForBranch(root, o.branch) : ''
+
+  try { sweepWorktrees(root) } catch {}
+  const wt = join(stateDir(root), `wt-${Date.now()}-${process.pid}`)
+  active.set(wt, root)
+  try {
+    const added = worktreeAdd(root, wt, start)
+    if (added.code !== 0) return { ...res, error: `git worktree add failed: ${firstLine(added.stderr)}` }
+    const bad = symlinkProblem(wt)
+    if (bad) return { ...res, error: `refusing to compile: ${bad}` }
+    const cfg = loadConfig(wt)
+    let compiled
+    try { compiled = compile(wt, cfg) } catch (e) { return { ...res, error: e instanceof Error ? e.message : String(e) } }
+    if (!compiled.written.length) {
+      if (!open) return { ...res, status: 'current' }
+      gh(['pr', 'close', open, '--comment', o.closeComment, '--delete-branch'], root)
+      return { ...res, status: 'closed', prUrl: open }
+    }
+    res.files = compiled.written
+    const c = commit(wt, compiled.written, o.message, { sign: o.sign !== false })
+    if (c.code !== 0) return { ...res, error: `git commit failed: ${firstLine(c.stderr)}` }
+    const tree = value(git(['rev-parse', 'HEAD^{tree}'], wt))
+    const same = Boolean(pushed && tree && value(git(['rev-parse', `${pushed}^{tree}`], wt)) === tree)
+    if (same && open) return { ...res, status: 'unchanged', prUrl: open }
+    if (!same) {
+      // The branch holds nothing but generated files, so it is replaced, not merged; the lease refuses to overwrite a
+      // push this run has not seen (another run, or someone pushing to the branch meanwhile).
+      const p = git(['push', '--quiet', '--no-verify', `--force-with-lease=refs/heads/${o.branch}:${pushed}`, 'origin',
+        `HEAD:refs/heads/${o.branch}`], wt, { timeout: 120_000 })
+      if (p.code !== 0) return { ...res, error: `git push failed: ${firstLine(p.stderr)}` }
+    }
+    const block = renderBlock(wt, cfg)
+    const body = o.body({ files: res.files, rules: block.rules, decisions: block.decisions, lines: block.lines })
+    if (open) {
+      gh(['pr', 'edit', open, '--title', o.title, '--body', body], root)
+      return { ...res, status: 'updated', prUrl: open }
+    }
+    const compare = compareUrl(remote, base, o.branch)
+    if (!useGh) return { ...res, status: 'pushed', compareUrl: compare }
+    const pr = createPr(root, { branch: o.branch, base, title: o.title, body, draft: false, labels: o.labels || [] })
+    if (pr.url) return { ...res, status: 'created', prUrl: pr.url }
+    return { ...res, status: 'pushed', compareUrl: compare, error: `gh pr create failed: ${pr.error}` }
   } finally {
     worktreeRemove(root, wt)
     active.delete(wt)
