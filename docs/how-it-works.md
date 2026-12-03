@@ -182,4 +182,4 @@ Nothing here is committed or sent anywhere.
 - Pull requests are opened with the GitHub CLI, and the `compile` job is a GitHub Actions workflow. On other git hosts, agentlore pushes the branch and you open the pull request; after merges, run `agentlore compile` and commit the result.
 - Two pull requests open at once can each add a decision with the same number. Lint reports it and names the next free number.
 - Two developers whose agents confirm the same rule at once both change its `seen` and `authors` lines; the second pull request then has a merge conflict in that rule file. Keep both names and set `seen` to the number of authors.
-- The scrubber misses secrets written in prose or passed as command-line flags. Pull request review is the backstop.
+- The scrubber matches patterns and misses secrets phrased in ways it does not know. Pull request review is the backstop.

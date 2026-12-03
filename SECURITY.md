@@ -42,7 +42,7 @@ What agentlore does:
 - The inbox is readable only by you, and `log.jsonl` never contains learning text.
 - `agentlore lint` fails when the scrubber finds anything in a rule, so a secret added by hand fails the check.
 
-What it misses: the scrubber and the personal-data check match patterns. They miss secrets written in prose ("the staging password is ...") or passed as command-line flags (`mysql -p...`, `curl -u user:...`), tokens in formats they do not know, and personal details phrased another way. Review the pull request diff; it is the backstop. If a secret reaches a pushed branch, rotate it: deleting the branch does not remove it from clones, forks or caches.
+What it misses: the scrubber and the personal-data check match patterns. They cover common command-line and prose forms (`curl -u user:pass`, `mysql -pPASS`, Slack webhook URLs, "the password is ..."), but miss secrets phrased some other way, tokens in formats they do not know, and personal details said differently. Review the pull request diff; it is the backstop. If a secret reaches a pushed branch, rotate it: deleting the branch does not remove it from clones, forks or caches.
 
 ### 3. Malicious pull requests to `.agentlore/`
 

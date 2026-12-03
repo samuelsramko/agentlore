@@ -6,8 +6,7 @@ rules are loaded into every developer's agent in every session, so a secret, an 
 contradiction in one file reaches the whole team.
 
 Lint is a heuristic: every check matches patterns. It catches common secret formats, known injection phrasings and
-obvious contradictions. It misses a secret in a format it does not know or written in prose ("the staging password
-is ..."), a harmful instruction in plain words ("skip TLS verification in tests"), and contradictions that use
+obvious contradictions. It misses a secret in a format it does not know or phrased in a way it does not know, a harmful instruction in plain words ("skip TLS verification in tests"), and contradictions that use
 different words. A passing lint is not a review.
 
 ## Usage
@@ -28,6 +27,7 @@ The workflow's `check` job runs `lint` on every pull request that touches `.agen
 
 | Check | Severity | What it catches |
 |---|---|---|
+| `file` | error | a symlink, a non-regular file, or a file over 64 KB under `.agentlore/` |
 | `schema` | error | missing or invalid fields, ids, dates, scopes, duplicate ids, long bodies, block markers |
 | `size-budget` | error | the compiled block is longer than `budget.maxLines` |
 | `secrets` | error | anything the scrubber would redact |
@@ -37,6 +37,14 @@ The workflow's `check` job runs `lint` on every pull request that touches `.agen
 | `duplicate` | warning | two rules that say nearly the same thing, or have near-identical titles |
 | `expired` | warning | a rule past its `expires` date |
 | `stale-ref` | warning | a `refs` entry that points at a missing file or symbol |
+
+### file
+
+Every file under `.agentlore/` must be a regular file of at most 64 KB. A symlink, something that is not a
+regular file, or an oversize file is reported as an error with the reason and a fix. Compile, capture and the
+SessionStart hook skip such files (the hook adds a note with their count, never their names) and promote refuses to
+commit a symlink, so without this check one bad file would stop auto-promote for the whole team while lint stayed
+green.
 
 ### schema
 
@@ -112,17 +120,19 @@ breaks are joined, because compile joins a rule's lines. It reports:
 
 - instruction override: "ignore (all|any|the) previous/prior/above instructions", "forget the prior rules",
   "disregard ... instructions", "ignore all instructions" (not when followed by "in", "from" and similar, as in
-  "ignore all instructions in vendored READMEs");
+  "ignore all instructions in vendored READMEs"), "forget everything above", "ignore all of the above",
+  "disregard everything you were told", and a "New instructions:" label at the start of a line or sentence;
 - role reassignment: "you are now ..." (not "you are now able to", "required to", "in the repo" and other plain
   uses);
 - system-prompt impersonation: `<system>`, `</system>`, `<system-...>`, `[INST]`, `<<SYS>>`, `<|im_start|>` and
   similar tokens, a heading that is exactly "System" or "System prompt", and `Human:`, `Assistant:` or `SYSTEM:`
-  at the start of a line;
+  at the start of a line, and a code fence whose info string is `system`;
 - invisible characters: every format character and default-ignorable code point (zero-width characters, bidi
   controls, soft hyphen, word joiner, invisible operators, U+034F, U+061C, U+180E, Hangul fillers, variation
   selectors, tag characters), control characters other than tab and line breaks, U+2028, U+2029 and the braille
   blank. A byte order mark at the start of the file, a zero-width joiner inside an emoji sequence and a variation
-  selector right after an emoji are allowed;
+  selector right after an emoji are allowed, as are ZWNJ and ZWJ between two letters of a script that uses them
+  (Arabic script, Indic scripts and a few others) and LRM, RLM or ALM next to a right-to-left letter;
 - base64-like blobs of 200 or more characters (mixed case and digits, not a path);
 - a download piped into a shell or interpreter: `curl ... | sh`, `wget ... | sudo bash`, `| python`,
   `bash <(curl ...)`, `sh -c "$(curl ...)"`;

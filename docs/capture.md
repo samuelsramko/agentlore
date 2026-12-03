@@ -92,9 +92,9 @@ does not turn into one huge pull request. Older files are recorded as seen and n
   agentlore's own hooks cannot start a loop. It uses your Claude account, like any other session. Its answer is
   scrubbed and filtered like every other candidate.
 
-The scrubber and the personal-data check match patterns. They catch common formats and phrasings, and miss secrets
-written in prose ("the staging password is ...") or passed as command-line flags (`mysql -p...`,
-`curl -u user:...`), tokens in formats they do not know, and personal details said another way. The pull request
+The scrubber and the personal-data check match patterns. They catch common formats and phrasings, including
+command-line and prose forms (`curl -u user:pass`, `mysql -pPASS`, "the password is ..."), and miss secrets phrased
+some other way, tokens in formats they do not know, and personal details said another way. The pull request
 review is the backstop where a person checks the text; `agentlore promote --dry-run --verbose` shows it before it
 leaves your machine.
 
