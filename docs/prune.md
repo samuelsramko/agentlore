@@ -24,10 +24,10 @@ fails when it cannot run. `--json` prints the report (`expired`, `duplicates`, `
 | Duplicates | two rules with similarity >= 0.8, or with near-identical titles and the same scope; one is enough | yes, the lower-ranked one |
 | Stale refs | a live rule or decision depends on a file or symbol that is gone | no, a person must update it |
 | Superseded decisions still in use | listed in an accepted decision's `supersedes` but still `accepted` (so it still compiles), or `superseded` but still mentioned by an active rule or accepted decision | no |
-| Low-signal rules | `seen: 1`, no `refs`, and not created or updated for more than `prune.expireDays` (default 180) days | no |
+| Low-signal rules | `seen: 1` and no other developer's confirmation, no `refs`, and not created or updated for more than `prune.expireDays` (default 180) days | no |
 
 Duplicates keep the approved rule over a proposed one, then the higher `seen` (more developers' agents learned
-it), then the older `created`. Only rules that are near-identical to a kept rule are dropped, so a chain of
+it; confirmations count), then the older `created`. Only rules that are near-identical to a kept rule are dropped, so a chain of
 similar rules never loses its distinct ends. In `--json`, each duplicate has a `reason`: `text` (similar title and
 body) or `title` (near-identical title, see [capture.md](capture.md#duplicates)). Both measures compare words, not
 meaning, so review what `--write` deletes.
@@ -41,7 +41,8 @@ date or delete it.
 
 ## --write --in-place
 
-Deletes the expired and duplicate rule files, recompiles every target, and prints what it did:
+Deletes the expired and duplicate rule files with their confirmations (`.agentlore/confirmations/rules/<id>/`),
+recompiles every target, and prints what it did:
 
 ```
 deleted     old-flag (expired)

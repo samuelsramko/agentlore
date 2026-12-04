@@ -81,9 +81,10 @@ export function checkSchema(rules, decisions) {
     checkMarkers(dec, add)
   }
 
-  // Two pull requests open at once can each add the next decision number, and both merge cleanly. The message says
-  // how to fix it: renumber one of the files with the next free number (counting up for each further clash).
-  let free = Math.max(0, ...decisions.map((d) => (/^\d{4}$/.test(String(d.data.id ?? '')) ? Number(d.data.id) : 0))) + 1
+  // Two pull requests open at once can each add the next decision number, and both merge cleanly. That is not the
+  // pull request's fault: after the merge, `compile --pr` (the workflow's compile job) gives the decision that reached
+  // the base branch later the next free number. So a shared four-digit decision number is a warning; any other shared
+  // id is an error.
   for (const [kind, docs] of /** @type {const} */ ([['rule', rules], ['decision', decisions]])) {
     /** @type {Map<string, Doc[]>} */
     const byId = new Map()
@@ -94,16 +95,16 @@ export function checkSchema(rules, decisions) {
     }
     for (const [id, group] of byId) {
       if (group.length < 2) continue
-      let fix = '; give one of them another id and rename its file to match'
-      if (kind === 'decision') {
-        const numbers = group.slice(1).map(() => String(free++).padStart(4, '0'))
-        fix = numbers.length === 1
-          ? `; renumber one of them with the next free number: rename its file to ${numbers[0]}-<slug>.md and set id: "${numbers[0]}"`
-          : `; renumber all but one of them with the next free numbers ${numbers.join(', ')} (file name and id)`
-      }
+      const renumbered = kind === 'decision' && /^\d{4}$/.test(id)
       for (const doc of group) {
         const others = group.filter((g) => g !== doc).map((g) => g.rel).join(', ')
-        add(doc, `${kind} id "${clip(id)}" is also used by ${others}${fix}`)
+        if (renumbered) {
+          warn(doc, `decision id "${id}" is also used by ${others}; after the merge, the workflow's compile job ` +
+            '(agentlore compile --pr) gives the one that reached the base branch later the next free number; ' +
+            'without that job, rename that one to the next free number and set its id')
+        } else {
+          add(doc, `${kind} id "${clip(id)}" is also used by ${others}; give one of them another id and rename its file to match`)
+        }
       }
     }
   }

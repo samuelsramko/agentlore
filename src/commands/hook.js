@@ -298,7 +298,9 @@ export const markNoticed = (root, ts) => writeJson(join(stateDir(root), NOTICE_F
  * is not a moment the developer starts something). Also keeps the git post-commit hook (in .git/hooks, outside the
  * working tree) in sync with `hooks.gitPostCommit`.
  * Returns the hook's stdout (the JSON object), or '' when there is nothing to say.
- * @param {string} root @param {{ deadline?: number, loadDrift?: () => Promise<any>, source?: string }} [opts]
+ * With `readOnly` (`hook session-start --read-only`, what `agentlore doctor` runs) the output is the same, but the
+ * notice is not recorded as shown and the git post-commit hook is left as it is.
+ * @param {string} root @param {{ deadline?: number, loadDrift?: () => Promise<any>, source?: string, readOnly?: boolean }} [opts]
  */
 export async function sessionStart(root, opts = {}) {
   const deadline = opts.deadline ?? Date.now() + START_BUDGET_MS
@@ -320,7 +322,7 @@ export async function sessionStart(root, opts = {}) {
       stale = `${STALE_HEADER}\n${capLines(renderBlock(root, config).markdown, Number(config.budget?.maxLines) || 200)}`
     }
   } catch {}
-  try { await syncPostCommitHook(root, config.hooks?.gitPostCommit === true) } catch {}
+  if (!opts.readOnly) { try { await syncPostCommitHook(root, config.hooks?.gitPostCommit === true) } catch {} }
   const conflicts = await driftConflicts(root, config, opts.loadDrift || (() => import('./drift.js')), deadline)
   let warn = ''
   if (conflicts.length) {
@@ -336,7 +338,8 @@ export async function sessionStart(root, opts = {}) {
   const parts = [stale, warn, skipped].filter(Boolean)
   /** @type {Record<string, any>} */
   const out = {}
-  if (notice) {
+  if (notice && opts.readOnly) out.systemMessage = notice.text
+  else if (notice) {
     try { markNoticed(root, notice.ts); out.systemMessage = notice.text } catch {} // never repeat a notice it could not record
   }
   if (parts.length) out.hookSpecificOutput = { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') }
@@ -369,7 +372,8 @@ export async function run(args, ctx) {
     if (!root || !hasConfig(root)) return 0
     if (event === 'session-start') {
       const source = typeof payload.source === 'string' ? payload.source : ''
-      const text = await sessionStart(root, { deadline: started + START_BUDGET_MS, source })
+      const readOnly = Boolean(ctx.flags?.['read-only'])
+      const text = await sessionStart(root, { deadline: started + START_BUDGET_MS, source, readOnly })
       if (text) writeFully(1, text + '\n') // all of it, also on a non-blocking pipe
       setTimeout(() => process.exit(0), 50).unref() // do not wait for a slow drift check to settle
     } else {

@@ -71,23 +71,53 @@ Exit codes:
 
 With `--base`, it also has `base`, `behind` and `edited`. With `--pr`, it is the result of the pull request step:
 `status` (`current`, `closed`, `unchanged`, `created`, `updated`, `pushed` or `error`), `base`, `branch`, `files`,
-`prUrl`, `compareUrl` and `error`.
+`renumbered` (`[{ id, newId, from, to }]`), `prUrl`, `compareUrl` and `error`.
 
 ## --pr: the regenerated files after a merge
 
 Pull requests change only `.agentlore/`, so after a merge the generated files on the default branch are behind.
 The workflow's `compile` job runs `agentlore compile --pr`, which:
 
-1. fetches `origin/<base>` and compiles it in a temporary worktree under the state directory;
-2. when nothing changed, closes the open regenerate pull request if there is one, and stops;
-3. otherwise commits only the generated files on the branch `<branchPrefix>compile` (`agentlore/compile`), rebuilt
-   from base every time and pushed with `--force-with-lease`, so it never conflicts;
-4. opens one pull request (not a draft) from that branch with `gh`, or updates the open one.
+1. fetches `origin/<base>` into a temporary worktree under the state directory;
+2. renumbers decisions that share a number (see below);
+3. compiles the worktree; when nothing changed, closes the open regenerate pull request if there is one, and stops;
+4. otherwise commits only the generated files and the renumbered decisions on the branch `<branchPrefix>compile`
+   (`agentlore/compile`), rebuilt from base every time and pushed with `--force-with-lease`, so it never conflicts;
+5. opens one pull request (not a draft) from that branch with `gh`, or updates the open one.
 
 It never pushes to the base branch and never touches the checkout it runs in. Without `gh`, it pushes the branch,
 prints the compare URL and exits 0. When `gh` cannot open the pull request, the branch is pushed too, and it exits 2
 with the error, plus a hint when GitHub does not allow Actions to create pull requests (see
 [ci.md](ci.md#the-github-setting)). Without an `origin` remote it exits 2: run `agentlore compile` and commit instead.
+
+### Decisions with the same number
+
+Each pull request that adds a decision takes the next number on the base branch, so two pull requests open at the
+same time can take the same one. Both pass the check (`lint` warns, it does not fail) and both merge. `--pr` then
+finds the decisions that share a number on base and keeps the number for the one that reached base first, as base's
+first-parent history shows: the decision that is in an older commit of base. The others get the next free numbers
+(the highest number plus one, in the order they arrived). For each, the number at the start of the file name is
+replaced and the value of the front matter's `id:` is set; nothing else in the file changes. For example:
+
+```
+agentlore: renumbered decision 0002 0002-queue-emails.md is now 0003 (0003-queue-emails.md): it reached main after another decision with that number
+agentlore: opened https://github.com/acme/app/pull/12 with the regenerated files (CLAUDE.md, AGENTS.md, 1 renumbered decision)
+```
+
+The renames are in the same pull request as the regenerated files, and its body lists them. Once it merges, every
+number on base is unique again, and a decision that was alone with its number never changes it.
+
+- In a shallow checkout (the workflow's), `--pr` fetches more of base's history while it cannot tell which decision
+  came first: 100 commits, then 1,000, then 10,000.
+- When the history still cannot tell (both decisions older than all of it, or added in one commit), the older `date`
+  keeps the number, then the file name that sorts first. The output and the pull request body say so.
+- References to the old number are not changed: another decision's `supersedes`, a rule's `refs` to the old path, or
+  text that names it. While both decisions had the number, a reference could not say which one it meant; check them
+  in the pull request. A `refs` entry to the old path shows up as a `stale-ref` warning.
+- Confirmations (`.agentlore/confirmations/decisions/<NNNN>/`) are not moved: they stay with the decision that keeps
+  the number.
+- Only the workflow's compile job runs `--pr`, after merges to the default branch. For decisions that clash on another
+  branch, run `agentlore compile --pr` there or rename one yourself; `lint` warns until then.
 
 ## What it writes
 

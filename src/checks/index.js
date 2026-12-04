@@ -1,9 +1,10 @@
 // Loads .agentlore/ for the checks and runs all of them. Used by lint, drift and prune.
 import { renderBlock } from '../compile.js'
 import { parse } from '../frontmatter.js'
-import { loadDecisions, loadRules, readCapped } from '../model.js'
+import { attachConfirmations, loadDecisions, loadRules, readCapped } from '../model.js'
 import { today } from '../util.js'
 import { checkBudget } from './budget.js'
+import { checkConfirmations } from './confirmations.js'
 import { checkConflicts } from './conflict.js'
 import { checkDuplicates } from './duplicate.js'
 import { checkExpired, isExpired } from './expired.js'
@@ -17,9 +18,10 @@ import { checkStale } from './stale.js'
 export const CHECKS = ['file', 'schema', 'size-budget', 'secrets', 'injection', 'redacted', 'conflict', 'duplicate', 'expired', 'stale-ref']
 
 /**
- * Every rule and decision file, whatever its status (proposed ones are linted too), with its raw text.
+ * Every rule and decision file, whatever its status (proposed ones are linted too), with its raw text and the authors
+ * of its confirmation files (`confirmed`), plus the confirmations themselves.
  * @param {string} root
- * @returns {{ rules: import('./schema.js').Doc[], decisions: import('./schema.js').Doc[] }}
+ * @returns {{ rules: import('./schema.js').Doc[], decisions: import('./schema.js').Doc[], confirmations: import('../model.js').Confirmations }}
  */
 export function loadDocs(root) {
   /** @param {import('../model.js').Item} item @param {'rule'|'decision'} kind @returns {import('./schema.js').Doc} */
@@ -27,10 +29,10 @@ export function loadDocs(root) {
     const text = readCapped(item.file) ?? ''
     return { ...item, kind, text, hasFrontMatter: parse(text).hasFrontMatter }
   }
-  return {
-    rules: loadRules(root).map((r) => doc(r, 'rule')),
-    decisions: loadDecisions(root).map((d) => doc(d, 'decision')),
-  }
+  const rules = loadRules(root).map((r) => doc(r, 'rule'))
+  const decisions = loadDecisions(root).map((d) => doc(d, 'decision'))
+  const confirmations = attachConfirmations(root, rules, decisions)
+  return { rules, decisions, confirmations }
 }
 
 /**
@@ -39,12 +41,13 @@ export function loadDocs(root) {
  */
 export function runChecks(root, config, opts = {}) {
   const on = opts.on || today()
-  const { rules, decisions } = loadDocs(root)
+  const { rules, decisions, confirmations } = loadDocs(root)
   const all = [...rules, ...decisions]
   const { lines } = renderBlock(root, config)
   const findings = sortFindings([
     ...checkFiles(root),
     ...checkSchema(rules, decisions),
+    ...checkConfirmations(confirmations, rules, decisions),
     ...checkBudget({ lines, maxLines: config?.budget?.maxLines ?? 200 }),
     ...checkSecrets(all),
     ...checkInjection(all),

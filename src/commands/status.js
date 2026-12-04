@@ -17,7 +17,7 @@ import { ENV_PAUSE_HINT, pauseState } from './resume.js'
 /** `gh pr view` must not hold status up. */
 const GH_TIMEOUT_MS = 4000
 /** Skip reasons of promote --auto that need the developer, with what to do about them. */
-const SKIP_HINTS = /** @type {Record<string, string>} */ ({
+export const SKIP_HINTS = /** @type {Record<string, string>} */ ({
   'gh not found': 'install the GitHub CLI or run agentlore promote',
   'no origin remote': 'add an origin remote or run agentlore promote',
 })
@@ -51,7 +51,7 @@ async function postCommitInstalled(root) {
 }
 
 /** The last entries of log.jsonl, oldest first ([] when there is none). @param {string} root @returns {Record<string, any>[]} */
-function readLog(root) {
+export function readLog(root) {
   try {
     return readFileSync(join(stateDir(root), 'log.jsonl'), 'utf8').trim().split('\n').slice(-50)
       .map((l) => { try { return JSON.parse(l) } catch { return null } })
@@ -75,15 +75,15 @@ export function splitRunError(entry) {
 const gitOk = (root, args) => exec('git', args, { cwd: root, timeout: 5000, env: { GIT_OPTIONAL_LOCKS: '0' } })
 
 /**
- * `origin/<base>` while .agentlore/ has not reached the base branch, so auto-promote cannot run; null otherwise.
- * Status never fetches: it reads the remote-tracking ref as of the last fetch (every promote run fetches it), and
- * before any fetch it goes by the last promote error.
- * @param {string} root @param {any} config @param {string} lastError
- * @returns {string | null}
+ * Where .agentlore/ stands on the base branch, from the remote-tracking ref as of the last fetch (never fetches):
+ * `origin` (the remote URL, '' without one), `base` (the branch name), `fetched` (refs/remotes/origin/<base> exists)
+ * and `reached` (it has .agentlore/config.json).
+ * @param {string} root @param {any} config
+ * @returns {{ origin: string, base: string, fetched: boolean, reached: boolean }}
  */
-export function waitingForBase(root, config, lastError) {
+export function baseState(root, config) {
   const remote = gitOk(root, ['config', '--get', 'remote.origin.url'])
-  if (remote.code !== 0 || !remote.stdout.trim()) return null
+  if (remote.code !== 0 || !remote.stdout.trim()) return { origin: '', base: '', fetched: false, reached: false }
   const configured = config?.promote?.base
   let base = typeof configured === 'string' ? configured.trim() : ''
   if (!base) {
@@ -91,9 +91,22 @@ export function waitingForBase(root, config, lastError) {
     base = (head.code === 0 && head.stdout.trim().replace(/^origin\//, '')) || 'main'
   }
   const ref = `refs/remotes/origin/${base}`
-  if (gitOk(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).code === 0) {
-    return gitOk(root, ['cat-file', '-e', `${ref}:.agentlore/config.json`]).code === 0 ? null : `origin/${base}`
-  }
+  const fetched = gitOk(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).code === 0
+  const reached = fetched && gitOk(root, ['cat-file', '-e', `${ref}:.agentlore/config.json`]).code === 0
+  return { origin: remote.stdout.trim(), base, fetched, reached }
+}
+
+/**
+ * `origin/<base>` while .agentlore/ has not reached the base branch, so auto-promote cannot run; null otherwise.
+ * Status never fetches: it reads the remote-tracking ref as of the last fetch (every promote run fetches it), and
+ * before any fetch it goes by the last promote error.
+ * @param {string} root @param {any} config @param {string} lastError
+ * @returns {string | null}
+ */
+export function waitingForBase(root, config, lastError) {
+  const b = baseState(root, config)
+  if (!b.origin) return null
+  if (b.fetched) return b.reached ? null : `origin/${b.base}`
   const m = /is not set up on (origin\/\S+) yet/.exec(lastError)
   return m ? m[1] : null
 }

@@ -52,6 +52,28 @@ if (args[0] === 'pr' && args[1] === 'create') {
   if (val('--title') !== undefined) pr.title = val('--title')
   if (val('--body') !== undefined) pr.body = val('--body')
   fs.writeFileSync(file, JSON.stringify(prs))
+} else if (args[0] === 'auth' && args[1] === 'status') {
+  // $FAKE_GH_AUTH: unset = logged in (the output holds a token, which must never be printed), 'none' = logged out,
+  // 'offline' = GitHub unreachable.
+  if (process.env.FAKE_GH_AUTH === 'none') { process.stderr.write('You are not logged into any GitHub hosts. To log in, run: gh auth login\\n'); process.exit(1) }
+  if (process.env.FAKE_GH_AUTH === 'offline') { process.stderr.write('X Timeout trying to log in to github.com account alice (keyring)\\n'); process.exit(1) }
+  process.stdout.write('github.com\\n  Logged in to github.com account alice (keyring)\\n  - Token: gho_fakeDoctorToken0123456789abcdef\\n')
+} else if (args[0] === 'api' && /\\/actions\\/permissions\\/workflow$/.test(args[args.length - 1])) {
+  // $FAKE_GH_ACTIONS_PR: 'on' or 'off' (can_approve_pull_request_reviews), 'forbidden' (no admin rights); unset = no answer.
+  const mode = process.env.FAKE_GH_ACTIONS_PR
+  if (mode === 'on' || mode === 'off') process.stdout.write(JSON.stringify({ default_workflow_permissions: 'read', can_approve_pull_request_reviews: mode === 'on' }) + '\\n')
+  else if (mode === 'forbidden') { process.stdout.write('{"message":"Must have admin rights to Repository.","status":"403"}'); process.stderr.write('gh: Must have admin rights to Repository. (HTTP 403)\\n'); process.exit(1) }
+} else if (args[0] === 'secret' && args[1] === 'list') {
+  // $FAKE_GH_SECRETS: comma-separated names (gh prints NAME<tab>UPDATED, never values), or 'forbidden'; unset = none.
+  const names = process.env.FAKE_GH_SECRETS || ''
+  if (names === 'forbidden') { process.stderr.write('failed to get secrets: HTTP 403: Resource not accessible by integration\\n'); process.exit(1) }
+  for (const n of names.split(',').filter(Boolean)) process.stdout.write(n + '\\t2026-12-01T10:00:00Z\\n')
+} else if (args[0] === 'api' && /\\/actions\\/organization-secrets/.test(args[args.length - 1])) {
+  // $FAKE_GH_ORG_SECRETS: comma-separated names of organization secrets shared with the repo; unset = not an organization (404).
+  const names = process.env.FAKE_GH_ORG_SECRETS
+  if (names === undefined) { process.stdout.write('{"message":"Not Found","status":"404"}'); process.stderr.write('gh: Not Found (HTTP 404)\\n'); process.exit(1) }
+  const secrets = names.split(',').filter(Boolean).map((name) => ({ name, created_at: '2026-12-01T10:00:00Z', visibility: 'selected' }))
+  process.stdout.write(JSON.stringify({ total_count: secrets.length, secrets }) + '\\n')
 }
 `
 
@@ -82,7 +104,8 @@ export function isolate(name) {
     GIT_CONFIG_NOSYSTEM: '1',
     PATH: `${bin}:${process.env.PATH}`,
   })
-  for (const k of ['AGENTLORE_BACKGROUND', 'CLAUDE_PROJECT_DIR', 'FAKE_GH_FAIL', 'FAKE_GH_NO_LABEL', 'FAKE_GH_NO_ACTIONS_PR', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete process.env[k]
+  for (const k of ['AGENTLORE_BACKGROUND', 'CLAUDE_PROJECT_DIR', 'FAKE_GH_FAIL', 'FAKE_GH_NO_LABEL', 'FAKE_GH_NO_ACTIONS_PR', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE',
+    'FAKE_GH_AUTH', 'FAKE_GH_ACTIONS_PR', 'FAKE_GH_SECRETS', 'FAKE_GH_ORG_SECRETS']) delete process.env[k]
   return { base }
 }
 

@@ -12,7 +12,9 @@ Coding agents keep their memory per user and per machine. Claude Code's auto mem
 4. **The team reviews it.** Reviewers edit or delete files in the pull request, or merge it. Merging is the approval, for rules and decisions alike.
 5. **Every agent reads it.** After the merge, the agentlore workflow regenerates the instruction files and opens one pull request with them. Until that one merges, Claude Code sessions get the new rules from the SessionStart hook.
 
-When a second developer's agent learns the same thing, the existing rule gets their name and its `seen` count goes up. "The same" means the same text, at least 80% word overlap, or a near-identical title. A paraphrase in other words becomes a new rule; `lint` and `prune` report near-duplicates.
+When a second developer's agent learns the same thing, their pull request adds a small confirmation file with their name next to the existing rule, and the rule's `seen` count goes up. "The same" means the same text, at least 80% word overlap, or a near-identical title. A paraphrase in other words becomes a new rule; `lint` and `prune` report near-duplicates.
+
+Pull requests from several developers can be open at the same time and merge in any order. Confirmations of the same rule are separate files, so they never conflict. Two pull requests that each add the next decision number both pass the check; after the merge, the workflow's `compile` job gives the decision that merged later the next free number, in its pull request with the regenerated files.
 
 [How it works](https://github.com/samuelsramko/agentlore/blob/main/docs/how-it-works.md) has the details and a diagram.
 
@@ -47,6 +49,8 @@ After each merge that changes `.agentlore/`, the workflow's `compile` job opens 
 
 Without either, the job pushes the branch `agentlore/compile`, fails, and says which setting is missing. You can open that pull request by hand. See [CI](https://github.com/samuelsramko/agentlore/blob/main/docs/ci.md).
 
+`npx @samthebuilder/agentlore doctor` checks this setting, the hooks and `gh`, and prints the fix for each problem it finds.
+
 ### Faster hooks
 
 The hooks run at every Claude Code session start and end. By default they run `npx -y @samthebuilder/agentlore@<version>`, which takes a few hundred milliseconds even when npm has the package cached. If `@samthebuilder/agentlore` is in your `package.json` when you run `init` (`npm i -D @samthebuilder/agentlore`), the hooks run `node_modules/.bin/agentlore` instead, in about 50 ms, and fall back to `npx` in a clone without `node_modules`. Run `npx @samthebuilder/agentlore init` again after you add or remove the dependency.
@@ -79,6 +83,7 @@ After `init` you rarely need these; the hooks run capture and promote. Every com
 | `agentlore capture` | Collect local learnings into your private inbox. |
 | `agentlore promote [--dry-run] [--verbose]` | Open or update your draft pull request. |
 | `agentlore status` | Inbox, last run, your last agentlore pull request, and why auto-promote is not running. |
+| `agentlore doctor` | Check the setup: Node, the hooks (and that they run), `gh`, the GitHub setting the workflow needs, pause and privacy settings. Prints the fix for each problem. |
 | `agentlore drift` | Compare what your agent loads with the team context. |
 | `agentlore lint [--strict]` | Check rules: schema, size, secrets, prompt-injection patterns, conflicts, duplicates. |
 | `agentlore prune` | Report expired, stale and duplicate rules; remove them through a pull request. |
@@ -92,8 +97,8 @@ Each command has a page in [docs/](https://github.com/samuelsramko/agentlore/blo
 - The automatic loop starts from Claude Code hooks. Without Claude Code, run `agentlore capture` and `agentlore promote` yourself, or set `hooks.gitPostCommit` to run them after each commit.
 - Automatic pull requests need GitHub and `gh` on each developer's machine. Without `gh`, learnings wait in the inbox and `agentlore status` says why; a manual `agentlore promote` pushes the branch and prints a compare URL. On other git hosts, run `agentlore compile` after merges and commit the result.
 - Until the pull request with the regenerated files merges, only Claude Code sessions see newly merged rules (through the SessionStart hook). Codex, Cursor and Copilot read the files on disk.
-- Two pull requests open at the same time can each add a decision with the same number. Both merge cleanly; `lint` then reports the clash and names the next free number to rename one file to.
-- Two developers whose agents confirm the same rule at the same time both change its `seen` and `authors` lines, so the second pull request has a merge conflict in that rule file. Resolve it by keeping both names and setting `seen` to the number of authors.
+- Two pull requests open at the same time that both add the same new rule or decision (the same title) add the same file, so the second one has a merge conflict in it. It is the same learning: keep one version and add the other developer to its `authors`.
+- Decision numbers that two merged pull requests both took are renumbered by the workflow's `compile` job, which runs after merges to the default branch. For pull requests into another branch, or without the workflow, run `agentlore compile --pr` or rename the later decision yourself; `lint` warns until then.
 - Matching the same learning across developers compares words and titles, not meaning.
 - The scrubber, `lint` and the conflict check are heuristics: they match patterns, catch common cases and miss others. Pull request review is the backstop.
 - The first capture on a machine reads Claude memories from the last 30 days only (`capture.backfillDays`).

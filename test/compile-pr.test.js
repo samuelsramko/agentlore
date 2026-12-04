@@ -98,6 +98,38 @@ test('compile --pr keeps one PR with only the generated files: opened, rebuilt a
   assert.equal(git(['status', '--porcelain'], ci), '')
 })
 
+test('compile --pr renumbers a shared decision number by history, even when the generated files are current', () => {
+  const { dir, bare, env } = makeRepo(base)
+  // two merges each brought a decision 0002 (proposed, so neither is rendered); zebra reached main first
+  const dec = (/** @type {string} */ title) => `---\nid: "0002"\ntitle: ${title}\nstatus: proposed\n---\n## Decision\n${title}.\n`
+  onMain(dir, bare, (w) => writeFileSync(join(w, '.agentlore', 'decisions', '0002-zebra.md'), dec('Zebra')))
+  onMain(dir, bare, (w) => writeFileSync(join(w, 'README.md'), '# app\n\nMore.\n'))
+  onMain(dir, bare, (w) => writeFileSync(join(w, '.agentlore', 'decisions', '0002-apple.md'), dec('Apple')))
+  // 120 more merges before the compile job runs: the first 100 commits it fetches do not reach the clash
+  const busy = clone(dir, bare)
+  for (let i = 0; i < 120; i++) git(['commit', '-q', '--allow-empty', '-m', `merge ${i}`], busy)
+  git(['push', '-q', 'origin', 'HEAD:main'], busy)
+  const ci = clone(dir, bare, ['--depth=1']) // the CI checkout has one commit; compile --pr fetches more history
+  const r = cli(['compile', '--pr', '--json'], { cwd: ci, env })
+  assert.equal(r.status, 0, r.stderr)
+  const j = JSON.parse(r.stdout)
+  assert.equal(j.status, 'created')
+  assert.deepEqual(j.files, [])
+  assert.deepEqual(j.renumbered, [{ id: '0002', newId: '0003', from: '.agentlore/decisions/0002-apple.md', to: '.agentlore/decisions/0003-apple.md', tie: false }])
+  assert.deepEqual(git(['diff', '--name-only', '--no-renames', 'main...agentlore/compile'], bare).split('\n'),
+    ['.agentlore/decisions/0002-apple.md', '.agentlore/decisions/0003-apple.md'])
+  assert.equal(git(['log', '-1', '--format=%s', 'agentlore/compile'], bare), 'agentlore: regenerate the agent instruction files; renumber 0002-apple.md to 0003')
+  const pr = ghPrs(env).find((p) => p.headRefName === 'agentlore/compile')
+  assert.match(pr.body, /^agentlore renumbered decisions in `\.agentlore\/decisions\/`; the agent instruction files were already up to date\./)
+  assert.equal(git(['status', '--porcelain'], ci), '')
+  // after the merge, nothing is left to do
+  merge(dir, bare, 'agentlore/compile')
+  const after = cli(['compile', '--pr'], { cwd: ci, env })
+  assert.equal(after.status, 0, after.stderr)
+  assert.match(after.stdout, /up to date; closed https:\/\/github\.com\/acme\/app\/pull\/1/)
+  assert.doesNotMatch(after.stdout, /renumbered/)
+})
+
 test('compile --pr when GitHub Actions may not open PRs: the branch is pushed, the fix is printed, exit 2', () => {
   const { dir, bare, env } = makeRepo(base)
   onMain(dir, bare, (w) => writeFileSync(join(w, '.agentlore', 'rules', 'small-prs.md'), rule('small-prs', 'Keep pull requests small')))

@@ -2,7 +2,7 @@
 // have near-identical titles and the same scope, however their bodies are worded (the match capture and promote use,
 // see util.sameLearning). The rule that prune would keep is decided by keepOrder; the other is reported (and deleted
 // by prune --write).
-import { asList } from '../model.js'
+import { asList, seenOf } from '../model.js'
 import { SIMILAR, closeTitleKeys, similarity, titleKey } from '../util.js'
 import { isExpired } from './expired.js'
 
@@ -10,8 +10,8 @@ export const THRESHOLD = SIMILAR
 
 /** @param {import('./schema.js').Doc} r */
 const text = (r) => `${r.data.title ?? ''} ${r.body}`
-/** @param {import('./schema.js').Doc} r */
-const seen = (r) => (Number.isInteger(r.data.seen) ? r.data.seen : 1)
+/** How many developers' agents learned the rule, its confirmations included. @param {import('./schema.js').Doc} r */
+const seen = (r) => seenOf(r)
 /** The scope as one comparable string ('**' for a global rule). @param {import('./schema.js').Doc} r */
 const scopeKey = (r) => {
   const s = [...new Set(asList(r.data.scope))].sort()

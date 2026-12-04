@@ -251,3 +251,11 @@ test('claude-memory: files past the run budget wait for the next run', async () 
   const second = await memory.collect(root, {}, { lastCapture: '2026-01-01T00:00:00Z', sourceHashes: first.hashes })
   assert.ok(Object.keys(second.hashes).length > read, 'the next run reads the rest')
 })
+
+test('withDecisionId and authorSlug: long lines, runs of spaces and carriage returns', async () => {
+  const model = await import('../src/model.js')
+  const head = `---\n${rep('id: ', '\r')}\n${rep(' ', '\r')}\n${'x: 1\n'.repeat(20_000)}`
+  fast('withDecisionId, long front matter', () => model.withDecisionId(`${head}id: "0002"\n---\n`, '0003'))
+  fast('withDecisionId, no closing fence', () => model.withDecisionId(head, '0003'))
+  fast('authorSlug, long name', () => model.authorSlug(rep('a- ', '!')))
+})

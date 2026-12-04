@@ -3,9 +3,10 @@
 // expected failures, and nothing here touches the user's working tree, index or current branch.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { devNull } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { compile, renderBlock } from './compile.js'
 import { loadConfig } from './config.js'
+import { decisionClashes, renumberDecisions } from './model.js'
 import { stateDir } from './paths.js'
 import { pidAlive, resolveInside, run, which } from './util.js'
 
@@ -19,12 +20,12 @@ export const NO_HOOKS = ['-c', `core.hooksPath=${devNull}`]
  * Runs git with the user's hooks turned off (NO_HOOKS) for every command, so no post-checkout, post-merge,
  * reference-transaction or other hook runs in a temporary worktree or for a fetch. `git config` calls are left as they
  * are, so reading core.hooksPath still returns the user's value.
- * @param {string[]} args @param {string} cwd @param {{ timeout?: number, env?: Record<string, string> }} [opts]
+ * @param {string[]} args @param {string} cwd @param {{ timeout?: number, env?: Record<string, string>, input?: string }} [opts]
  * @returns {{ code: number, stdout: string, stderr: string }}
  */
 export function git(args, cwd, opts = {}) {
   const full = args[0] === 'config' ? args : [...NO_HOOKS, ...args]
-  return run('git', full, { cwd, timeout: opts.timeout ?? 60_000, env: { ...ENV, ...(opts.env || {}) } })
+  return run('git', full, { cwd, timeout: opts.timeout ?? 60_000, env: { ...ENV, ...(opts.env || {}) }, input: opts.input })
 }
 
 /** @param {{ code: number, stdout: string }} r */
@@ -503,9 +504,10 @@ export async function withTempWorktree(root, config, branchName, fn, opts = {}) 
 // --- the generated files, after a merge ------------------------------------------------------------------------------
 
 /**
+ * @typedef {import('./model.js').Renumbered} Renumbered
  * @typedef {{ status: 'error'|'current'|'closed'|'unchanged'|'created'|'updated'|'pushed', base: string, branch: string,
- *   files: string[], prUrl: string, compareUrl: string, error: string }} RegenerateResult
- * @typedef {{ files: string[], rules: number, decisions: number, lines: number }} Regenerated
+ *   files: string[], renumbered: Renumbered[], prUrl: string, compareUrl: string, error: string }} RegenerateResult
+ * @typedef {{ files: string[], renumbered: Renumbered[], rules: number, decisions: number, lines: number }} Regenerated
  */
 
 /**
@@ -519,10 +521,68 @@ function fetchTip(root, branch) {
 }
 
 /**
+ * In a shallow clone (a CI checkout), fetches `by` more commits of origin/<branch>'s history, so `arrivals` can see
+ * when decisions reached it. True when it fetched; false in a full clone or when the fetch failed.
+ * @param {string} root @param {string} branch @param {number} [by]
+ */
+export function deepen(root, branch, by = 100) {
+  if (value(git(['rev-parse', '--is-shallow-repository'], root, { timeout: 5000 })) !== 'true') return false
+  return git(['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', `--deepen=${by}`, 'origin',
+    `+refs/heads/${branch}:refs/remotes/origin/${branch}`], root, { timeout: 120_000 }).code === 0
+}
+
+/**
+ * For each path (relative to the repo root), how many first-parent commits back from HEAD of `cwd` it arrived: 0 when
+ * HEAD added it, 1 when its first parent did, ...; -1 when HEAD does not have it; Infinity when every commit of the
+ * history at hand (at most `max`) has it. Two git processes whatever the history: rev-list, then one
+ * `cat-file --batch-check` asking for every path at every commit.
+ * @param {string} cwd @param {string[]} paths @param {number} [max]
+ * @returns {Map<string, number>}
+ */
+export function arrivals(cwd, paths, max = 10_000) {
+  const out = new Map(paths.map((p) => [p, Infinity]))
+  const asked = paths.filter((p) => p && !/[\r\n]/.test(p)) // a line break would split a cat-file request
+  const commits = value(git(['rev-list', '--first-parent', `--max-count=${max}`, 'HEAD'], cwd)).split('\n').filter(Boolean)
+  if (!commits.length || !asked.length) return out
+  const input = commits.flatMap((c) => asked.map((p) => `${c}:${p.split(sep).join('/')}\n`)).join('')
+  const r = git(['cat-file', '--batch-check'], cwd, { input, timeout: 60_000 })
+  if (r.code !== 0) return out
+  const lines = r.stdout.split('\n') // one answer per request, in order: "<sha> blob <size>" or "<request> missing"
+  asked.forEach((p, j) => {
+    const i = commits.findIndex((_, k) => (lines[k * asked.length + j] || '').endsWith(' missing'))
+    if (i !== -1) out.set(p, i - 1)
+  })
+  return out
+}
+
+/**
+ * Two pull requests open at the same time can each add the next decision number, and both merge cleanly. Renumbers
+ * every decision that shares its number with one that reached HEAD of `dir` earlier (first-parent history). While the
+ * history at hand cannot tell (two decisions of a group in every commit of it) and the clone is shallow, `root` fetches
+ * more of `branch`'s history: 100 commits, then 1,000, then 10,000. What history cannot tell is decided by the date,
+ * then the file name, and marked `tie`. Returns what it renamed.
+ * @param {string} root @param {string} dir @param {string} branch
+ */
+export function renumberClashes(root, dir, branch) {
+  const groups = decisionClashes(dir)
+  if (!groups.length) return []
+  const paths = groups.flat().map((d) => d.rel)
+  /** @param {Map<string, number>} ago */
+  const unsure = (ago) => groups.some((g) => g.filter((d) => (ago.get(d.rel) ?? Infinity) === Infinity).length > 1)
+  let ago = arrivals(dir, paths)
+  for (const by of [100, 1000, 10_000]) {
+    if (!unsure(ago) || !deepen(root, branch, by)) break
+    ago = arrivals(dir, paths)
+  }
+  return renumberDecisions(dir, groups, (rel) => ago.get(rel) ?? Infinity)
+}
+
+/**
  * Keeps ONE pull request with the regenerated instruction files (what `compile --pr` and the CI job after a merge run):
  * compiles origin/<base> in a temporary worktree; when a generated file is out of date, commits only those files on
  * `branch`, always rebuilt from the current base and pushed with --force-with-lease (so it never conflicts), and opens
- * or updates the PR for it. When base is up to date, an open PR for `branch` is closed. The user's checkout is never
+ * or updates the PR for it. Decisions that share a number are renumbered first (renumberClashes), and the renamed files
+ * go into the same commit. When base is up to date, an open PR for `branch` is closed. The user's checkout is never
  * touched. Without gh (or when it fails) the branch is still pushed and the compare URL returned.
  * @param {string} root @param {any} config
  * @param {{ branch: string, message: string, title: string, body: (r: Regenerated) => string, closeComment: string,
@@ -531,7 +591,7 @@ function fetchTip(root, branch) {
  */
 export async function regeneratePr(root, config, o) {
   /** @type {RegenerateResult} */
-  const res = { status: 'error', base: '', branch: o.branch, files: [], prUrl: '', compareUrl: '', error: '' }
+  const res = { status: 'error', base: '', branch: o.branch, files: [], renumbered: [], prUrl: '', compareUrl: '', error: '' }
   if (!originUrl(root)) return { ...res, error: 'no origin remote; run agentlore compile and commit the result instead' }
   const prepared = fetchBase(root, config)
   if (prepared.error) return { ...res, error: prepared.error }
@@ -552,14 +612,21 @@ export async function regeneratePr(root, config, o) {
     if (bad) return { ...res, error: `refusing to compile: ${bad}` }
     const cfg = loadConfig(wt)
     let compiled
-    try { compiled = compile(wt, cfg) } catch (e) { return { ...res, error: e instanceof Error ? e.message : String(e) } }
-    if (!compiled.written.length) {
+    try {
+      res.renumbered = renumberClashes(root, wt, base)
+      compiled = compile(wt, cfg)
+    } catch (e) { return { ...res, error: e instanceof Error ? e.message : String(e) } }
+    if (!compiled.written.length && !res.renumbered.length) {
       if (!open) return { ...res, status: 'current' }
       gh(['pr', 'close', open, '--comment', o.closeComment, '--delete-branch'], root)
       return { ...res, status: 'closed', prUrl: open }
     }
     res.files = compiled.written
-    const c = commit(wt, compiled.written, o.message, { sign: o.sign !== false })
+    const renamed = res.renumbered.flatMap((r) => [r.from, r.to])
+    const message = res.renumbered.length
+      ? `${o.message}; renumber ${res.renumbered.map((r) => `${basename(r.from)} to ${r.newId}`).join(', ')}`
+      : o.message
+    const c = commit(wt, [...compiled.written, ...renamed], message, { sign: o.sign !== false })
     if (c.code !== 0) return { ...res, error: `git commit failed: ${firstLine(c.stderr)}` }
     const tree = value(git(['rev-parse', 'HEAD^{tree}'], wt))
     const same = Boolean(pushed && tree && value(git(['rev-parse', `${pushed}^{tree}`], wt)) === tree)
@@ -572,7 +639,7 @@ export async function regeneratePr(root, config, o) {
       if (p.code !== 0) return { ...res, error: `git push failed: ${firstLine(p.stderr)}` }
     }
     const block = renderBlock(wt, cfg)
-    const body = o.body({ files: res.files, rules: block.rules, decisions: block.decisions, lines: block.lines })
+    const body = o.body({ files: res.files, renumbered: res.renumbered, rules: block.rules, decisions: block.decisions, lines: block.lines })
     if (open) {
       gh(['pr', 'edit', open, '--title', o.title, '--body', body], root)
       return { ...res, status: 'updated', prUrl: open }

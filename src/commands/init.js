@@ -16,6 +16,8 @@ const TEMPLATE = new URL('../../templates/workflow.yml', import.meta.url)
 const INVALID = Symbol('invalid')
 /** The files --import reads (and --remove-originals edits). */
 const IMPORT_FILES = ['CLAUDE.md', 'AGENTS.md']
+/** Git hosts that are not GitHub: init skips the workflow for an origin on one of them (unless --ci). */
+export const NON_GITHUB_HOST = /(gitlab|bitbucket|codeberg|gitea|forgejo|sr\.ht|dev\.azure\.com|visualstudio\.com)/i
 /** What init prints when it adds the workflow: the repository setting (or secret) its compile job needs. */
 export const CI_SETTING_LINE = 'CI: turn on "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General) ' +
   'or add an AGENTLORE_TOKEN secret, so the workflow can update the instruction files after merges'
@@ -26,6 +28,8 @@ Team rules and decisions for coding agents, kept by agentlore (https://github.co
 
 - \`rules/<id>.md\`: one rule per file. Only \`status: approved\` rules are compiled.
 - \`decisions/<NNNN>-<slug>.md\`: decision records. Only \`status: accepted\` ones are compiled.
+- \`confirmations/\`: one small file per developer whose agent learned an existing rule or
+  decision too. A rule's \`seen\` count includes them. Delete one to drop that confirmation.
 - \`config.json\`: settings. Keys left out use the defaults.
 
 Each developer's coding agent learns things as it works. agentlore scrubs those
@@ -397,7 +401,7 @@ export async function run(args, ctx) {
   if (settingsText !== null) put(SETTINGS, settingsText)
   // The workflow is GitHub Actions: skip it when origin lives elsewhere (GitLab, Bitbucket...), unless --ci forces it.
   const origin = exec('git', ['config', '--get', 'remote.origin.url'], { cwd: root, timeout: 5000 }).stdout.trim()
-  const onGitHub = !/(gitlab|bitbucket|codeberg|gitea|forgejo|sr\.ht|dev\.azure\.com|visualstudio\.com)/i.test(origin)
+  const onGitHub = !NON_GITHUB_HOST.test(origin)
   /** @type {string[]} */
   const warnings = []
   if (!flags['no-ci'] && (onGitHub || flags.ci)) put(WORKFLOW, planWorkflow(root, ver))

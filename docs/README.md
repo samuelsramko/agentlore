@@ -17,6 +17,7 @@ Start with the [project README](../README.md) for the overview and the quickstar
 | `agentlore capture` | [capture.md](capture.md) | Collect local learnings into your private inbox, scrubbed. |
 | `agentlore promote` | [promote.md](promote.md) | Open or update a draft pull request with your learnings. Merging approves them. |
 | `agentlore status` | [status.md](status.md) | Your inbox, the last run, your last pull request, and why auto-promote is not running. |
+| `agentlore doctor` | [doctor.md](doctor.md) | Check the setup (hooks, `gh`, the GitHub setting the workflow needs) and print the fix for each problem. |
 | `agentlore pause`, `agentlore resume` | [pause.md](pause.md) | Stop or restart the background runs for you in one repository. |
 | `agentlore uninstall` | [uninstall.md](uninstall.md) | Remove the hooks, the workflow and the generated blocks. |
 | `agentlore lint` | [lint.md](lint.md) | Check rules for schema, size budget, secrets, prompt-injection patterns, conflicts, duplicates and stale refs. |

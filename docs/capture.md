@@ -110,8 +110,9 @@ inbox entry, a learning you already promoted, or another candidate of the same r
   words), and both or neither are negated. "Migrations need a down step" and "Every migration needs a down step"
   match; "Use pnpm for builds" and "Use npm for builds" do not. A one-word title matches nothing.
 
-A match with a team rule or decision that does not list you yet is kept and marked `(confirms <id>)`: promote adds
-your name to it and raises its `seen` count instead of adding a second file. A paraphrase in other words is a new
+A match with a team rule or decision that does not list you yet (in its `authors` or a confirmation) is kept and
+marked `(confirms <id>)`: promote adds your confirmation file, which raises its `seen` count, instead of adding a
+second rule. A paraphrase in other words is a new
 candidate; `lint` and `prune` report near-duplicate rules later.
 
 ## Turning sources off
