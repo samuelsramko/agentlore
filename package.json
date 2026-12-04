@@ -1,6 +1,6 @@
 {
   "name": "@samthebuilder/agentlore",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Team memory for coding agents: what each developer's agent learns becomes a reviewed, shared rule for every agent on the team, through pull requests and generated CLAUDE.md, AGENTS.md, Copilot and Cursor rule files. No runtime dependencies.",
   "type": "module",
   "repository": {

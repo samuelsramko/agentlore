@@ -2,7 +2,11 @@
 
 All notable changes to agentlore are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## 0.1.0 (unreleased)
+## 0.1.1 (2026-12-04)
+
+First release published from CI through npm trusted publishing, with a provenance statement linking the package to its source commit. No changes to the CLI.
+
+## 0.1.0 (2026-12-03)
 
 First release, published on npm as `@samthebuilder/agentlore` (the command it installs is `agentlore`). Team memory for coding agents: what each developer's agent learns becomes a reviewed, shared rule, through draft pull requests to `.agentlore/` and generated blocks in CLAUDE.md, AGENTS.md, Copilot instructions and Cursor and Windsurf rules. Node.js 18 or later, no runtime dependencies, no install scripts.
 
