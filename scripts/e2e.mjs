@@ -71,6 +71,8 @@ const P = {
   repo: join(base, 'app'),
   ci: join(base, 'ci-checkout'),
   ciHome: join(base, 'ci-agentlore-home'),
+  bob: join(base, 'bob'),
+  carol: join(base, 'carol'),
 }
 /** The fixed branch of the one PR the CI compile job keeps (SPEC: agentlore PRs carry only .agentlore/). */
 const COMPILE_BRANCH = 'agentlore/compile'
@@ -232,7 +234,46 @@ function expectPrivate(path, what) {
   check((mode & 0o077) === 0, `${what} is readable by others (mode ${mode.toString(8)}, expected 700 or 600): ${relative(base, path)}`)
 }
 
-const shared = { branch: '', logBefore: 0 }
+const shared = { branch: '', logBefore: 0, parallel: /** @type {Record<string, string>} */ ({}) }
+
+// Two more developers for the parallel pull requests (SPEC: confirmations, decision numbers after merges).
+const TEAM = [{ name: 'Bob Example', dir: P.bob, slug: 'bob-example' }, { name: 'Carol Example', dir: P.carol, slug: 'carol-example' }]
+/** The rule the first developer's agent learned (from "Migrations need a down step"). */
+const RULE_ID = 'migrations-need-a-down-step'
+let scratch = 0
+
+/** Every decision on a checkout: file name -> the `id` in its front matter. @param {string} dir */
+function decisionIds(dir) {
+  const folder = join(dir, '.agentlore', 'decisions')
+  return Object.fromEntries(readdirSync(folder).filter((f) => f.endsWith('.md')).map((f) => [f, (read(join(folder, f)).match(/^id:[ \t]*"?(\d+)"?[ \t]*$/m) || [])[1] || '']))
+}
+
+/**
+ * GitHub's view of a pull request: a fresh clone of origin with the PR branch merged into main (HEAD^1 is main).
+ * Throws when the merge conflicts.
+ * @param {string} branch
+ */
+function mergeResult(branch) {
+  const dir = join(base, `merge-${++scratch}`)
+  git(['clone', '-q', `file://${P.origin}`, dir], base)
+  git(['merge', '-q', '--no-ff', '--no-edit', `origin/${branch}`], dir)
+  return dir
+}
+
+/** The workflow's check job on a pull request: lint, then compile --check --base HEAD^1, on the merge result. @param {string} branch */
+function checkJob(branch) {
+  const dir = mergeResult(branch)
+  const lint = expectExit(agentlore(['lint'], { cwd: dir }), 0)
+  expectExit(agentlore(['compile', '--check', '--base', 'HEAD^1'], { cwd: dir }), 0)
+  return lint.stdout
+}
+
+/** The merge button: the merge result is pushed to main, and the branch deleted. @param {string} branch */
+function land(branch) {
+  const dir = mergeResult(branch)
+  git(['push', '-q', 'origin', 'HEAD:main'], dir)
+  git(['push', '-q', 'origin', '--delete', branch], dir)
+}
 
 // ---------------------------------------------------------------- steps
 
@@ -525,6 +566,90 @@ const steps = [
       check(promotePrCreates().length === 1, `the background run opened another PR (${promotePrCreates().length} "pr create" calls for promote in total)`)
       expectUntouched('the background run')
       return `${logLines().length - shared.logBefore} log line(s)`
+    },
+  },
+  {
+    title: 'two more developers\' agents each learn a decision and the same rule; both open PRs at the same time',
+    run() {
+      const decisions = {
+        'Bob Example': ['Feature flags go through the flag service', 'We decided that all feature flags go through the flag service.'],
+        'Carol Example': ['Emails go through the mail queue', 'We decided that every email goes through the mail queue.'],
+      }
+      for (const dev of TEAM) {
+        git(['clone', '-q', `file://${P.origin}`, dev.dir], base)
+        git(['config', 'user.name', dev.name], dev.dir)
+        git(['config', 'user.email', `${dev.slug}@example.com`], dev.dir)
+        const memory = join(P.claudeDir, 'projects', dev.dir.replace(/[^A-Za-z0-9]/g, '-'), 'memory')
+        const [title, body] = decisions[dev.name]
+        write(join(memory, 'project_decision.md'), `---\nname: ${title}\ntype: project\n---\n${body}\n`)
+        // the same rule the first developer's agent learned, in other words: a near-identical title confirms it
+        write(join(memory, 'feedback_migrations.md'), '---\nname: Migrations need a down step\ntype: feedback\n---\nWrite a down step for each migration so it can be reverted.\n')
+        expectExit(agentlore(['capture'], { cwd: dev.dir }), 0)
+      }
+      // both promote from the same main, before either PR merges
+      for (const dev of TEAM) {
+        const r = expectExit(agentlore(['promote'], { cwd: dev.dir }), 0)
+        const branch = git(['ls-remote', '--heads', 'origin', `agentlore/${dev.slug}-*`]).split(/\s+/)[1]?.replace('refs/heads/', '') || ''
+        check(branch, `${dev.name}'s promote pushed no branch`, r)
+        git(['fetch', '-q', 'origin'])
+        const files = git(['diff', '--name-only', `origin/main...origin/${branch}`]).split('\n').filter(Boolean).sort()
+        const want = [`.agentlore/confirmations/rules/${RULE_ID}/${dev.slug}.md`]
+        check(files.length === 2 && files[0] === want[0] && /^\.agentlore\/decisions\/0001-[a-z0-9-]+\.md$/.test(files[1]),
+          `${dev.name}'s PR should add one confirmation and decision 0001, it changes: ${files.join(', ')}`, r)
+        check(!git(['diff', `origin/main...origin/${branch}`, '--', `.agentlore/rules/${RULE_ID}.md`]), `${dev.name}'s PR edits the confirmed rule's file`)
+        shared.parallel[dev.name] = branch
+      }
+      return Object.values(shared.parallel).join(', ')
+    },
+  },
+  {
+    title: 'both PRs pass the CI check on their merge results and merge without a conflict, Carol\'s first',
+    run() {
+      const [bob, carol] = TEAM.map((d) => shared.parallel[d.name])
+      checkJob(bob)
+      checkJob(carol)
+      land(carol)
+      // GitHub checks Bob's PR again on the new merge result: decision 0001 twice is a warning, not a failure
+      const lint = checkJob(bob)
+      check(/warning +schema +\.agentlore\/decisions\/0001-.*decision id "0001" is also used by/.test(lint), 'lint did not warn about the shared decision number', { stdout: lint })
+      land(bob)
+    },
+  },
+  {
+    title: 'the CI compile job renumbers the decision that reached main later, in its PR, without pushing to main',
+    run() {
+      const ci = join(base, 'ci-parallel')
+      git(['clone', '-q', '--depth=1', `file://${P.origin}`, ci], base)
+      const mainBefore = git(['rev-parse', 'main'], P.origin)
+      const r = expectExit(agentlore(['compile', '--pr'], { cwd: ci, env: { AGENTLORE_HOME: P.ciHome } }), 0)
+      check(git(['rev-parse', 'main'], P.origin) === mainBefore, 'compile --pr pushed to main')
+      check(/renumbered decision 0001 0001-feature-flags-go-through-the-flag-service\.md is now 0002/.test(r.stdout), 'compile --pr did not renumber Bob\'s decision, which reached main later', r)
+      const files = git(['diff', '--name-only', '--no-renames', `main...${COMPILE_BRANCH}`], P.origin).split('\n').filter(Boolean)
+      check(files.includes('.agentlore/decisions/0002-feature-flags-go-through-the-flag-service.md') && files.filter((f) => !isGeneratedFile(f)).length === 2,
+        `the compile PR should hold the generated files and the renamed decision: ${files.join(', ')}`, r)
+      checkJob(COMPILE_BRANCH)
+      land(COMPILE_BRANCH)
+      return files.join(', ')
+    },
+  },
+  {
+    title: 'main has unique decision ids and the rule counts all three developers',
+    run() {
+      git(['pull', '-q', '--ff-only', 'origin', 'main'])
+      const ids = decisionIds(P.repo)
+      check(Object.values(ids).sort().join(' ') === '0001 0002', `decision ids on main: ${JSON.stringify(ids)}`)
+      check(ids['0001-emails-go-through-the-mail-queue.md'] === '0001', 'Carol\'s decision, merged first, lost its number')
+      const rule = read(inRepo(`.agentlore/rules/${RULE_ID}.md`))
+      check(/^seen: 1$/m.test(rule) && /^authors: \[Alice Example\]$/m.test(rule), 'the confirmed rule\'s own file changed')
+      const confirmations = readdirSync(inRepo(`.agentlore/confirmations/rules/${RULE_ID}`)).sort()
+      check(confirmations.join(' ') === 'bob-example.md carol-example.md', `confirmations: ${confirmations.join(', ')}`)
+      const lint = expectExit(agentlore(['lint']), 0)
+      check(/agentlore lint: ok/.test(lint.stdout), 'lint on main has findings', lint)
+      expectExit(agentlore(['compile', '--check']), 0)
+      const team = block(read(inRepo('CLAUDE.md')))
+      check(/- 0001 Emails go through the mail queue/.test(team) && /- 0002 Feature flags go through the flag service/.test(team), 'CLAUDE.md does not list both decisions with their numbers', { stdout: team })
+      expectUntouched('the parallel PRs')
+      return `seen 3: Alice, ${confirmations.length} confirmations`
     },
   },
 ]

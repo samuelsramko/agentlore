@@ -16,10 +16,11 @@ const FIX = /** @type {Record<string, string>} */ ({
  * @returns {import('./schema.js').Finding[]}
  */
 export function checkFiles(root) {
-  return listSkipped(root).map((s) => ({
-    id: 'file',
-    severity: /** @type {const} */ ('error'),
-    file: s.rel.replace(/\\/g, '/'),
-    message: `${s.reason}: ${FIX[s.reason] || 'agentlore skips it'}`,
-  }))
+  return listSkipped(root).map((s) => {
+    const file = s.rel.replace(/\\/g, '/')
+    const fix = file.startsWith('.agentlore/confirmations/') && s.reason !== SYMLINK_NOT_ALLOWED
+      ? 'agentlore skips it, so its author is not counted; a confirmation is a small .md file holding an author and a date'
+      : FIX[s.reason] || 'agentlore skips it'
+    return { id: 'file', severity: /** @type {const} */ ('error'), file, message: `${s.reason}: ${fix}` }
+  })
 }

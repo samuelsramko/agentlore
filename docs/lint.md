@@ -1,9 +1,9 @@
 # agentlore lint
 
-Checks every file in `.agentlore/rules/` and `.agentlore/decisions/`, whatever its status. Proposed rules and
-decisions are linted too, because the pull request that adds them is where a bad rule should be stopped. Shared
-rules are loaded into every developer's agent in every session, so a secret, an injected instruction or a
-contradiction in one file reaches the whole team.
+Checks every file in `.agentlore/rules/` and `.agentlore/decisions/`, whatever its status, and the confirmation files
+in `.agentlore/confirmations/`. Proposed rules and decisions are linted too, because the pull request that adds them
+is where a bad rule should be stopped. Shared rules are loaded into every developer's agent in every session, so a
+secret, an injected instruction or a contradiction in one file reaches the whole team.
 
 Lint is a heuristic: every check matches patterns. It catches common secret formats, known injection phrasings and
 obvious contradictions. It misses a secret in a format it does not know or phrased in a way it does not know, a harmful instruction in plain words ("skip TLS verification in tests"), and contradictions that use
@@ -28,7 +28,7 @@ The workflow's `check` job runs `lint` on every pull request that touches `.agen
 | Check | Severity | What it catches |
 |---|---|---|
 | `file` | error | a symlink, a non-regular file, or a file over 64 KB under `.agentlore/` |
-| `schema` | error | missing or invalid fields, ids, dates, scopes, duplicate ids, long bodies, block markers |
+| `schema` | error | missing or invalid fields, ids, dates, scopes, duplicate ids, long bodies, block markers, confirmation files that hold anything but an author and a date (a shared decision number, a confirmation without its rule and a stray file under `confirmations/`: warning) |
 | `size-budget` | error | the compiled block is longer than `budget.maxLines` |
 | `secrets` | error | anything the scrubber would redact |
 | `injection` | error | prompt-injection patterns |
@@ -41,7 +41,8 @@ The workflow's `check` job runs `lint` on every pull request that touches `.agen
 ### file
 
 Every file under `.agentlore/` must be a regular file of at most 64 KB. A symlink, something that is not a
-regular file, or an oversize file is reported as an error with the reason and a fix. Compile, capture and the
+regular file, or an oversize file is reported as an error with the reason and a fix. That includes confirmation
+files: one that is skipped does not count its author. Compile, capture and the
 SessionStart hook skip such files (the hook adds a note with their count, never their names) and promote refuses to
 commit a symlink, so without this check one bad file would stop auto-promote for the whole team while lint stayed
 green.
@@ -52,8 +53,8 @@ Rules need `id` and `title`; decisions need `id`, `title` and `status`. Rule `st
 `proposed`; decision `status` is `proposed`, `accepted` or `superseded`. `created`, `updated`, `expires` and
 `date` are real dates written `YYYY-MM-DD`. A rule id is a kebab-case slug of at most 60 characters and equals
 the file name (`use-pnpm` lives in `use-pnpm.md`). A decision id is four digits in quotes (`"0003"`) and the
-file name starts with it (`0003-ledger.md`). Ids are unique among rules and among decisions. `seen` is a whole
-number of at least 1. A rule body is at most 1,200 characters. Each `scope` entry is a plain glob of at most 200
+file name starts with it (`0003-ledger.md`). Ids are unique among rules and among decisions (a shared decision
+number is a warning, see below). `seen` is a whole number of at least 1. A rule body is at most 1,200 characters. Each `scope` entry is a plain glob of at most 200
 characters: letters, digits and `_ . / * ? { } [ ] , ! @ + -`, no spaces or control characters (compile drops any
 other entry, and does not render a rule left without a valid one). The block markers `<!-- agentlore:begin -->`
 and `<!-- agentlore:end -->` may not appear anywhere in a rule or decision. An accepted decision whose file name is
@@ -62,16 +63,35 @@ not `<id>-<slug of the title>.md` gets a warning: the compiled block prints that
 Why: compile, capture and promote match rules by id and date. A wrong id or date silently breaks matching and
 expiry.
 
-Two decisions with the same number happen when two pull requests are open at once: each adds the next free number,
-and both merge cleanly. The message names the next number that is free now:
+Two decisions with the same number happen when two pull requests are open at once: each adds the next number on
+the base branch, and both merge cleanly. GitHub checks a pull request on its merge result, so the second one sees
+the first one's decision. That is a warning, not an error, so both pull requests pass:
 
 ```
-error  schema  .agentlore/decisions/0002-queue-emails.md  decision id "0002" is also used by .agentlore/decisions/0002-use-the-ledger.md; renumber one of them with the next free number: rename its file to 0006-<slug>.md and set id: "0006"
+warning  schema  .agentlore/decisions/0002-queue-emails.md  decision id "0002" is also used by .agentlore/decisions/0002-use-the-ledger.md; after the merge, the workflow's compile job (agentlore compile --pr) gives the one that reached the base branch later the next free number; without that job, rename that one to the next free number and set its id
 ```
 
-Fix: edit the front matter as the message says. For a duplicate decision number, renumber one of the two (usually
-the one merged later): rename the file and set its `id`. For a long body, keep the rule to one to five imperative
-sentences and move background into a decision.
+After the merge, the workflow's compile job renames the decision that reached the base branch later and sets its
+`id`, in its pull request with the regenerated files (see [compile.md](compile.md#decisions-with-the-same-number)).
+The job runs after merges to the default branch only. Elsewhere, or without the workflow, `agentlore compile --pr`
+does the same on a branch you merge, or you rename the later file to the next free number and set its `id`; until
+then the warning stays. A rule id shared by two files, or a shared decision id that is not four digits, is still an
+error.
+
+Confirmations (`.agentlore/confirmations/<rules|decisions>/<id>/<author>.md`, see [promote.md](promote.md)) are
+checked too. They are never compiled into an agent's instructions, but they sit next to the rules, so:
+
+- a confirmation file must be front matter with `author` and, optionally, `date` (`YYYY-MM-DD`), and nothing else:
+  any other field, text after the front matter, or a missing `author` is an error;
+- the `secrets` and `injection` checks run on its text, as on a rule;
+- a confirmation folder whose rule or decision does not exist is a warning: the rule was renamed or deleted after the
+  confirmation was added, so its authors no longer count. Rename the folder to the rule's new id, or delete it.
+  `prune --write` deletes a rule's confirmations with it;
+- anything else under `confirmations/` (a file that is not `.md`, a README, a file outside an `<id>/` folder) is a
+  warning: agentlore ignores it.
+
+Fix: edit the front matter as the message says. For a long body, keep the rule to one to five imperative sentences
+and move background into a decision.
 
 Decision bodies (Context, Decision, Consequences) have no length limit: only their first `## Decision` sentence
 is compiled.
@@ -194,11 +214,11 @@ Two rules whose title plus body have a Jaccard similarity of word sets (words of
 more, or that have near-identical titles and the same scope, however their bodies are worded. These are the
 measures capture and promote use (see [capture.md](capture.md#duplicates)). Expired rules are left to `expired`. The
 finding is on the rule `prune --write` would delete: the kept one is approved before proposed, then has the higher
-`seen`, then the older `created`. For example:
+`seen` (confirmations count), then the older `created`. For example:
 `near-duplicate of .agentlore/rules/migrations-need-a-down-step.md (near-identical title, similarity 0.59); merge them or delete this one`.
 
-Fix: merge the two into the kept file (add the other's authors, raise `seen`) and delete the other, or run
-`agentlore prune --write --in-place`.
+Fix: merge the two into the kept file (add the other's authors, raise `seen`) and delete the other with its
+confirmations folder, or run `agentlore prune --write --in-place`.
 
 ### expired
 

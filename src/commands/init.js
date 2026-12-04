@@ -28,6 +28,8 @@ Team rules and decisions for coding agents, kept by agentlore (https://github.co
 
 - \`rules/<id>.md\`: one rule per file. Only \`status: approved\` rules are compiled.
 - \`decisions/<NNNN>-<slug>.md\`: decision records. Only \`status: accepted\` ones are compiled.
+- \`confirmations/\`: one small file per developer whose agent learned an existing rule or
+  decision too. A rule's \`seen\` count includes them. Delete one to drop that confirmation.
 - \`config.json\`: settings. Keys left out use the defaults.
 
 Each developer's coding agent learns things as it works. agentlore scrubs those

@@ -4,7 +4,7 @@
 import { userInfo } from 'node:os'
 import { cleanScope } from '../compile.js'
 import { listCandidates, addCandidate, loadState, saveState } from '../inbox.js'
-import { asList, decisionSummary, loadDecisions, loadRules } from '../model.js'
+import { attachConfirmations, authorsOf, decisionSummary, loadDecisions, loadRules } from '../model.js'
 import { scrub } from '../scrub.js'
 import { SIMILAR, closeTitleKeys, fingerprint, nowIso, run as exec, titleKey } from '../util.js'
 import { jaccard, looksPersonal, oneLine, wordSet } from '../sources/common.js'
@@ -59,9 +59,9 @@ export function gitAuthor(root) {
  * candidates added earlier in this run. A candidate is the same learning as one of them when it has the same
  * fingerprint, a word-set similarity of at least SIMILAR on title + body, or a near-identical title (closeTitleKeys).
  *
- * A team rule or decision that does not list `author` yet is not a reason to drop the candidate: promote adds the
- * author and raises the rule's `seen` ("a second developer's agent learned it too"). Such a match is returned as
- * `confirms`, and the candidate is kept.
+ * A team rule or decision that does not list `author` yet (in its `authors` or a confirmation file) is not a reason
+ * to drop the candidate: promote adds the author's confirmation file, which raises the rule's `seen` ("a second
+ * developer's agent learned it too"). Such a match is returned as `confirms`, and the candidate is kept.
  * @param {string} root @param {{ promoted?: string[] }} state @param {string} author
  */
 function knownLearnings(root, state, author) {
@@ -70,21 +70,25 @@ function knownLearnings(root, state, author) {
   const known = []
   /** @param {Where} where @param {string} fp @param {string} title @param {string} body @param {Partial<Known>} [extra] */
   const add = (where, fp, title, body, extra = {}) => known.push({ fp, words: wordSet(`${title} ${body}`), title: titleKey(title), where, ...extra })
-  try {
-    for (const r of loadRules(root)) {
-      const t = String(r.data.title ?? r.id)
-      add('team', fingerprint(t, r.body), t, r.body, { id: r.id, authors: asList(r.data.authors) })
-    }
-  } catch {}
-  try {
-    for (const d of loadDecisions(root)) {
-      const t = String(d.data.title ?? '')
-      const extra = { id: String(d.data.id ?? d.id), authors: asList(d.data.authors) }
-      add('team', fingerprint(t, d.body), t, d.body, extra)
-      const s = decisionSummary(d)
-      add('team', fingerprint(t, s), t, s, extra)
-    }
-  } catch {}
+  /** @type {import('../model.js').Item[]} */
+  let rules = []
+  /** @type {import('../model.js').Item[]} */
+  let decisions = []
+  try { rules = loadRules(root) } catch {}
+  try { decisions = loadDecisions(root) } catch {}
+  // The authors of a rule include those of its confirmation files (.agentlore/confirmations/).
+  try { attachConfirmations(root, rules, decisions) } catch {}
+  for (const r of rules) {
+    const t = String(r.data.title ?? r.id)
+    add('team', fingerprint(t, r.body), t, r.body, { id: r.id, authors: authorsOf(r) })
+  }
+  for (const d of decisions) {
+    const t = String(d.data.title ?? '')
+    const extra = { id: String(d.data.id ?? d.id), authors: authorsOf(d) }
+    add('team', fingerprint(t, d.body), t, d.body, extra)
+    const s = decisionSummary(d)
+    add('team', fingerprint(t, s), t, s, extra)
+  }
   for (const c of listCandidates(root)) add('inbox', c.fingerprint, String(c.title ?? ''), String(c.body ?? ''))
   return {
     /** @param {string} fp @param {string} title @param {string} body */

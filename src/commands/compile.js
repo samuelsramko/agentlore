@@ -7,7 +7,7 @@
 // - `--pr` (after a merge): compiles origin/<base> and keeps ONE pull request, on `<branchPrefix>compile`, holding only
 //   the regenerated files; it is closed again when they are current. See git.regeneratePr.
 import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { PACKAGE, SPECS, usage as usageOf } from '../cli.js'
 import { compile, extractBlock, findBlock, isBlockFile } from '../compile.js'
 import { hasConfig, TARGETS } from '../config.js'
@@ -58,6 +58,40 @@ export function againstBase(root, ref, outOfDate) {
   return { behind, edited }
 }
 
+/** The rename of one renumbered decision, for output and the PR body. @param {import('../git.js').Renumbered} r */
+const renumberedLine = (r) => `decision ${r.id} ${basename(r.from)} is now ${r.newId} (${basename(r.to)})`
+
+/** Why it was this decision that got the new number. @param {import('../git.js').Renumbered} r @param {string} base */
+const renumberedWhy = (r, base) => (r.tie
+  ? `the history of ${base} does not show which decision with that number came first, so the older date (then the file name) kept it`
+  : `it reached ${base} after another decision with that number`)
+
+/** The body of the regenerate PR. @param {import('../git.js').Regenerated} g */
+function regenerateBody(g) {
+  return [
+    g.files.length
+      ? `agentlore regenerated the agent instruction files from \`.agentlore/\`: ${g.files.map((f) => `\`${f}\``).join(', ')}.`
+      : 'agentlore renumbered decisions in `.agentlore/decisions/`; the agent instruction files were already up to date.',
+    `The team context now has ${plural(g.rules, 'rule')} and ${plural(g.decisions, 'decision')} (${plural(g.lines, 'line')}).`,
+    ...(g.renumbered.length ? [
+      '',
+      `**Renumbered ${plural(g.renumbered.length, 'decision')}.** Two pull requests open at the same time each added the next`,
+      'decision number, so the base branch has two decisions with one number. The decision that reached it later gets',
+      'the next free number (its file is renamed and its `id` set; nothing else changes). References to the old number',
+      '(`supersedes`, `refs`, text) are not changed: check them.',
+      '',
+      ...g.renumbered.map((r) => `- ${renumberedLine(r)}${r.tie ? ` (${renumberedWhy(r, 'the base branch')})` : ''}`),
+    ] : []),
+    '',
+    `**Merge it as it is.** It changes only generated files${g.renumbered.length ? ' and the decision numbers above' : ''}. agentlore rebuilds this branch from the base branch after`,
+    'every merge that changes `.agentlore/`, and closes this PR when the files are current again.',
+    '',
+    '- To change a rule or decision, edit `.agentlore/` in another PR; edits here are replaced.',
+    '- Until this merges, Claude Code sessions already get the merged rules from the agentlore SessionStart hook.',
+    '  Other agents (Cursor, Copilot, Codex...) read these files, so they see the change after the merge.',
+  ].join('\n')
+}
+
 /** `compile --pr`. @param {any} ctx @returns {Promise<number>} */
 async function regenerate(ctx) {
   const cfg = ctx.config?.promote || {}
@@ -67,20 +101,11 @@ async function regenerate(ctx) {
     title: 'agentlore: update the agent instruction files',
     labels: asList(cfg.labels).filter(Boolean),
     closeComment: 'The agent instruction files on the base branch are up to date again, so this PR is no longer needed. (agentlore)',
-    body: (g) => [
-      `agentlore regenerated the agent instruction files from \`.agentlore/\`: ${g.files.map((f) => `\`${f}\``).join(', ')}.`,
-      `The team context now has ${plural(g.rules, 'rule')} and ${plural(g.decisions, 'decision')} (${plural(g.lines, 'line')}).`,
-      '',
-      '**Merge it as it is.** It changes only generated files. agentlore rebuilds this branch from the base branch after',
-      'every merge that changes `.agentlore/`, and closes this PR when the files are current again.',
-      '',
-      '- To change a rule or decision, edit `.agentlore/` in another PR; edits here are replaced.',
-      '- Until this merges, Claude Code sessions already get the merged rules from the agentlore SessionStart hook.',
-      '  Other agents (Cursor, Copilot, Codex...) read these files, so they see the change after the merge.',
-    ].join('\n'),
+    body: regenerateBody,
   })
   ctx.emit(r)
-  const files = r.files.join(', ')
+  const files = [...r.files, ...(r.renumbered.length ? [`${plural(r.renumbered.length, 'renumbered decision')}`] : [])].join(', ')
+  if (r.status !== 'error') for (const n of r.renumbered) ctx.out(`agentlore: renumbered ${renumberedLine(n)}: ${renumberedWhy(n, r.base)}`)
   switch (r.status) {
     case 'current': ctx.out(`agentlore: the instruction files on ${r.base} are up to date`); return 0
     case 'closed': ctx.out(`agentlore: the instruction files on ${r.base} are up to date; closed ${r.prUrl}`); return 0

@@ -42,7 +42,8 @@ other configured targets. Text outside the agentlore markers is kept.
                  generated block edited by hand fails
   --pr           compile origin/<base> and open or update one pull request with
                  only the regenerated files (CI, after a merge); it is closed
-                 when the files are current`,
+                 when the files are current. Two decisions with one number:
+                 the one merged later is renumbered in that pull request`,
   },
   capture: {
     flags: ['source', 'transcript', 'auto'],

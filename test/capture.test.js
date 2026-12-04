@@ -324,6 +324,17 @@ test('capture: a near-identical title is the same rule, whatever the body says; 
   ])
 })
 
+test('capture: a team rule you confirmed (your confirmation file) is already known, not confirmed again', async () => {
+  const root = repo({ git: true })
+  write(join(root, '.agentlore', 'rules', 'use-the-ledger-for-balances.md'),
+    '---\nid: use-the-ledger-for-balances\ntitle: Use the ledger for balances\nstatus: approved\nseen: 1\nauthors: [Someone Else]\n---\nBalance writes call ledger.post().\n')
+  write(join(root, '.agentlore', 'confirmations', 'rules', 'use-the-ledger-for-balances', 'test-dev.md'), '---\nauthor: Test Dev\ndate: 2026-12-03\n---\n')
+  memory(root, 'ledger.md', { name: 'Use the ledger for all balances', type: 'feedback' }, 'Never update a balance with SQL.\n')
+  const r = await capture(root, cfg(root))
+  assert.deepEqual(r.duplicateOf, { team: 1, inbox: 0, batch: 0 })
+  assert.equal(r.captured, 0)
+})
+
 test('capture: duplicates within one run are "duplicates", not "already in team context"; at most 5 titles are listed', async () => {
   const root = repo({ git: true })
   for (let i = 0; i < 3; i++) {

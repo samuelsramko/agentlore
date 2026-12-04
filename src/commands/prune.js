@@ -6,7 +6,7 @@ import { existsSync, rmSync } from 'node:fs'
 import { basename } from 'node:path'
 import { PACKAGE } from '../cli.js'
 import { compile } from '../compile.js'
-import { asList, isActiveRule } from '../model.js'
+import { asList, isActiveRule, removeConfirmations, seenOf } from '../model.js'
 import { ctxDir } from '../paths.js'
 import { run as exec, today, which } from '../util.js'
 import { duplicates } from '../checks/duplicate.js'
@@ -72,12 +72,12 @@ export function pruneReport(root, config, opts = {}) {
     superseded.push({ id, file: d.rel, by, problem, referencedBy })
   }
 
-  // Low-signal: learned once, never tied to a file, and old.
+  // Low-signal: learned once (`seen: 1` and no other developer's confirmation), never tied to a file, and old.
   const gone = new Set([...expired.map((e) => e.file), ...dups.map((d) => d.file)])
   /** @type {LowSignalItem[]} */
   const lowSignal = []
   for (const r of rules) {
-    if (gone.has(r.rel) || r.data.seen !== 1 || asList(r.data.refs).length) continue
+    if (gone.has(r.rel) || r.data.seen !== 1 || seenOf(r) > 1 || asList(r.data.refs).length) continue
     const since = String(r.data.updated ?? r.data.created ?? '')
     if (!/^\d{4}-\d{2}-\d{2}$/.test(since)) continue
     const age = days(since, on)
@@ -148,15 +148,20 @@ export function postIssue(root, r, body) {
 }
 
 /**
- * Deletes expired and duplicate rule files and recompiles every target.
+ * Deletes expired and duplicate rule files, with their confirmations, and recompiles every target.
  * @param {string} root @param {any} config @param {PruneReport} r
  */
 export function pruneInPlace(root, config, r) {
   const { rules } = loadDocs(root)
   const byRel = new Map(rules.map((x) => [x.rel, x]))
   const deleted = []
-  for (const e of r.expired) { const doc = byRel.get(e.file); if (doc) { rmSync(doc.file, { force: true }); deleted.push({ id: e.id, file: e.file, reason: 'expired' }) } }
-  for (const d of r.duplicates) { const doc = byRel.get(d.file); if (doc && existsSync(doc.file)) { rmSync(doc.file, { force: true }); deleted.push({ id: d.id, file: d.file, reason: `duplicate of ${d.keep}` }) } }
+  /** @param {import('../model.js').Item} doc */
+  const remove = (doc) => {
+    rmSync(doc.file, { force: true })
+    removeConfirmations(root, 'rule', doc)
+  }
+  for (const e of r.expired) { const doc = byRel.get(e.file); if (doc) { remove(doc); deleted.push({ id: e.id, file: e.file, reason: 'expired' }) } }
+  for (const d of r.duplicates) { const doc = byRel.get(d.file); if (doc && existsSync(doc.file)) { remove(doc); deleted.push({ id: d.id, file: d.file, reason: `duplicate of ${d.keep}` }) } }
   const compiled = deleted.length ? compile(root, config).written : []
   return { deleted, compiled }
 }

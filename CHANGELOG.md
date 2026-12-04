@@ -2,12 +2,17 @@
 
 All notable changes to agentlore are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.2.0 (2026-12-04)
 
 ### Added
 
 - `agentlore doctor [--json]`: read-only checks of the setup, one line each (ok, warn or fail) with the fix: Node, `.agentlore/` on the base branch, the Claude Code hooks (installed, not turned off, committed) and a real run of the SessionStart hook, the pinned hook version, the local `node_modules/.bin/agentlore`, `gh` and its login, the workflow's compile job, and whether GitHub lets Actions open its pull request (the repository setting, or an `AGENTLORE_TOKEN` secret; "unknown" without admin rights), plus pause and privacy settings and the last background run. Exit 1 on any fail.
 - `agentlore hook session-start --read-only`: the same output without recording the pull request notice as shown or syncing the git post-commit hook (what `doctor` runs).
+
+### Changed
+
+- Parallel pull requests that confirm the same rule no longer conflict. When another developer's agent learns an existing rule or decision, promote adds one small file per developer, `.agentlore/confirmations/rules/<rule-id>/<author>.md` (decisions: `confirmations/decisions/<NNNN>/`), with the author's name and the date, instead of editing the rule's `seen` and `authors` lines. A rule's `seen` is its own `seen` plus one for each confirmation by an author it does not list; its authors include the confirmations'. Capture, promote, lint's `duplicate` check and prune read them; rule files that already have `seen` and `authors` keep working unchanged, and the compiled block is the same. Lint checks confirmation files: a symlink, a non-regular file or one over 64 KB (`file`), anything but front matter with `author` and `date` (`schema`), and the `secrets` and `injection` checks, all errors; a folder whose rule or decision does not exist, or a stray file under `confirmations/`, is a warning. `prune --write` deletes a rule's confirmations with it. Two parallel pull requests that add the same new rule or decision (the same title) still conflict on that file.
+- Parallel pull requests that each add the next decision number both pass and merge. Lint reports a four-digit decision number shared by two decisions as a warning instead of an error, and `compile --pr` (the workflow's compile job) renumbers the decision that reached the base branch later, by the base branch's first-parent history: it renames the file to the next free number and sets its `id`, in the same pull request as the regenerated files. In a shallow checkout it fetches more history (100, 1,000, then 10,000 commits) until it can tell; otherwise the older `date` decides, and the output says so. References to the old number are not rewritten. `compile --pr --json` has `renumbered`.
 
 ### Fixed
 
