@@ -30,6 +30,9 @@ workflows, so their required checks never report and the pull request cannot mer
 Without either, `compile --pr` still pushes the branch `agentlore/compile`, then fails with the error from GitHub and
 this hint. You can open the pull request from that branch by hand.
 
+`agentlore doctor` checks this for you (the `actions-pr` check): it reads the setting with `gh` when you have admin
+rights on the repository, and looks for an `AGENTLORE_TOKEN` secret by name. See [doctor](doctor.md).
+
 ## How the check works
 
 Pull requests from agentlore, and edits reviewers make to them, change only `.agentlore/`. The generated blocks in

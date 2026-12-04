@@ -104,6 +104,17 @@ Shows your inbox, the last capture and promote, your last agentlore PR (its stat
 comes from gh when it is installed), the hooks and the last background run, and
 says why auto-promote cannot run when it cannot. Changes nothing.`,
   },
+  doctor: {
+    flags: [],
+    args: 0,
+    usage: `Usage: agentlore doctor [--json]
+
+Checks the setup and prints one line per check (ok, warn or fail) with the fix:
+Node, .agentlore/ on the base branch, the Claude Code hooks (and that they run),
+their pinned version, gh, the workflow and the GitHub setting its compile job
+needs, pause and privacy settings, and the last background run. Changes nothing;
+its only network calls are gh calls with a 5-second limit. Exit 1 on any fail.`,
+  },
   pause: {
     flags: [],
     args: 0,
@@ -132,10 +143,12 @@ and the git post-commit hook. Your rules in .agentlore/ stay; --purge removes th
   hook: {
     flags: null,
     args: null,
-    usage: `Usage: agentlore hook <session-start|session-end|post-commit>
+    usage: `Usage: agentlore hook <session-start|session-end|post-commit> [--read-only]
 
 Internal: what the Claude Code hooks and the git post-commit hook run. Reads the hook
-payload on stdin, prints only the SessionStart context, and always exits 0.`,
+payload on stdin, prints only the SessionStart context, and always exits 0.
+  --read-only  session-start prints the same, but records no notice as shown and
+               leaves the git post-commit hook alone (what agentlore doctor runs)`,
   },
   background: {
     flags: null,
@@ -161,6 +174,7 @@ Usage: agentlore <command> [flags]
   lint [--strict]      check rules: schema, size, secrets, prompt injection, conflicts
   prune [--write]      find expired, stale and duplicate rules
   status               inbox, last run, your agentlore PR, and why auto-promote is not running
+  doctor               check the setup (hooks, gh, the GitHub setting CI needs) and print the fixes
   pause | resume       stop or restart the background capture for you in this repo
   uninstall            remove hooks, CI and generated blocks (rules stay; --purge removes them)
 

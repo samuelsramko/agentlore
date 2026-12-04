@@ -73,7 +73,7 @@ export function privacyOptIn(config, key) {
 export function loadConfig(root) {
   const file = root ? readJson(configFile(root), null) : null
   const cfg = merge(structuredClone(DEFAULTS), file || {})
-  cfg.targets = (cfg.targets || []).filter((t) => TARGETS.includes(t))
+  cfg.targets = (Array.isArray(cfg.targets) ? cfg.targets : []).filter((t) => TARGETS.includes(t))
   for (const key of /** @type {Array<'transcripts'|'includeUserLevel'>} */ (Object.keys(PRIVACY_FLAGS))) {
     if (cfg.capture && typeof cfg.capture === 'object') cfg.capture[key] = privacyOptIn(cfg, key)
   }

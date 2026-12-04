@@ -173,6 +173,7 @@ Nothing here is committed or sent anywhere.
 - `agentlore drift` compares what your agent actually loads with the team context ([drift.md](drift.md)).
 - `agentlore prune` finds expired, stale and duplicate rules, and in CI keeps a weekly review issue up to date ([prune.md](prune.md)).
 - `agentlore status` says whether the background runs work and why not ([status.md](status.md)).
+- `agentlore doctor` checks the setup (hooks, `gh`, the GitHub setting the workflow needs) and prints the fix for each problem ([doctor.md](doctor.md)).
 
 ## Limits
 

@@ -47,6 +47,8 @@ After each merge that changes `.agentlore/`, the workflow's `compile` job opens 
 
 Without either, the job pushes the branch `agentlore/compile`, fails, and says which setting is missing. You can open that pull request by hand. See [CI](https://github.com/samuelsramko/agentlore/blob/main/docs/ci.md).
 
+`npx @samthebuilder/agentlore doctor` checks this setting, the hooks and `gh`, and prints the fix for each problem it finds.
+
 ### Faster hooks
 
 The hooks run at every Claude Code session start and end. By default they run `npx -y @samthebuilder/agentlore@<version>`, which takes a few hundred milliseconds even when npm has the package cached. If `@samthebuilder/agentlore` is in your `package.json` when you run `init` (`npm i -D @samthebuilder/agentlore`), the hooks run `node_modules/.bin/agentlore` instead, in about 50 ms, and fall back to `npx` in a clone without `node_modules`. Run `npx @samthebuilder/agentlore init` again after you add or remove the dependency.
@@ -79,6 +81,7 @@ After `init` you rarely need these; the hooks run capture and promote. Every com
 | `agentlore capture` | Collect local learnings into your private inbox. |
 | `agentlore promote [--dry-run] [--verbose]` | Open or update your draft pull request. |
 | `agentlore status` | Inbox, last run, your last agentlore pull request, and why auto-promote is not running. |
+| `agentlore doctor` | Check the setup: Node, the hooks (and that they run), `gh`, the GitHub setting the workflow needs, pause and privacy settings. Prints the fix for each problem. |
 | `agentlore drift` | Compare what your agent loads with the team context. |
 | `agentlore lint [--strict]` | Check rules: schema, size, secrets, prompt-injection patterns, conflicts, duplicates. |
 | `agentlore prune` | Report expired, stale and duplicate rules; remove them through a pull request. |

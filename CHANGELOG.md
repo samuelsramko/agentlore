@@ -2,6 +2,17 @@
 
 All notable changes to agentlore are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- `agentlore doctor [--json]`: read-only checks of the setup, one line each (ok, warn or fail) with the fix: Node, `.agentlore/` on the base branch, the Claude Code hooks (installed, not turned off, committed) and a real run of the SessionStart hook, the pinned hook version, the local `node_modules/.bin/agentlore`, `gh` and its login, the workflow's compile job, and whether GitHub lets Actions open its pull request (the repository setting, or an `AGENTLORE_TOKEN` secret; "unknown" without admin rights), plus pause and privacy settings and the last background run. Exit 1 on any fail.
+- `agentlore hook session-start --read-only`: the same output without recording the pull request notice as shown or syncing the git post-commit hook (what `doctor` runs).
+
+### Fixed
+
+- A `"targets"` in `.agentlore/config.json` that is not a list no longer makes every command exit 2 without a message; it counts as no targets, and `doctor` reports it.
+
 ## 0.1.1 (2026-12-04)
 
 First release published from CI through npm trusted publishing, with a provenance statement linking the package to its source commit. No changes to the CLI.

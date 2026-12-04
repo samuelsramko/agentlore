@@ -53,6 +53,12 @@ export function newer(a, b) {
  */
 export const bumpPins = (text, ver) => text.replace(PIN, (_, v) => `${PACKAGE}@${newer(ver, v) ? ver : v}`)
 
+/**
+ * Every version pin in a command: the version, and whether it pins the unscoped name `agentlore` (see PINNED).
+ * @param {string} cmd @returns {Array<{ ver: string, unscoped: boolean }>}
+ */
+export const hookPins = (cmd) => [...String(cmd).matchAll(PIN)].map((m) => ({ ver: m[1], unscoped: !m[0].startsWith(`${PACKAGE}@`) }))
+
 /** The version and subcommand of a command init installed (any shape), or null for anything else. @param {string} cmd */
 export function parseInstalled(cmd) {
   for (const re of INSTALLED) {
