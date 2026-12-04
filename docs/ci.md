@@ -42,7 +42,8 @@ is why the checkout uses `fetch-depth: 2`):
   from an older `.agentlore/`. Change `.agentlore/` instead, or run `agentlore compile` and commit the result.
 
 Lint runs without `--strict`: warnings (conflicting or duplicate rules, expired rules, missing `refs`, leftover
-`[redacted]` placeholders) appear in the log without failing the check. Lint is a pattern check; see
+`[redacted]` placeholders, a decision number another pull request merged first) appear in the log without failing
+the check. Lint is a pattern check; see
 [lint.md](lint.md) for what it catches and what it can miss.
 
 ## The compile job
@@ -51,7 +52,9 @@ After a merge to the default branch, `agentlore compile --pr`:
 
 1. fetches the default branch and compiles it in a temporary worktree;
 2. when a generated file changed, commits only the generated files on the branch `agentlore/compile`, rebuilt from the
-   default branch each time and pushed with `--force-with-lease`;
+   default branch each time and pushed with `--force-with-lease`. When two pull requests open at the same time each
+   added the same decision number, it also gives the decision that reached the default branch later the next free
+   number, in the same commit ([compile.md](compile.md#decisions-with-the-same-number));
 3. opens one pull request from that branch, or updates the one that is open;
 4. when the files on the default branch are current again (for example after that pull request merged), closes the
    pull request if one is still open.
@@ -239,6 +242,8 @@ read-only token and actions pinned to commit SHAs:
   repository with an existing CLAUDE.md, a synthetic Claude Code memory, `capture`, `promote` against a local bare
   `origin` with a fake `gh`, a merge, the pull request check, `compile --pr` and a merge of its pull request,
   `compile --check`, `lint` (including a rule that must fail for prompt injection), `drift --json`, and the hooks,
-  where `hook session-end` must return in under 500 ms. HOME, AGENTLORE_HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and
+  where `hook session-end` must return in under 500 ms. Then two more developers open pull requests at the same time
+  that each add the same decision number and confirm the same rule: both must pass the check on their merge results
+  and merge, and after `compile --pr` main must have unique decision ids and both confirmations. HOME, AGENTLORE_HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and
   GIT_CONFIG_GLOBAL all point into the sandbox, so it never reads your real configuration or touches the network. Run
   it locally with `node scripts/e2e.mjs`; add `--keep` to keep the sandbox for inspection.

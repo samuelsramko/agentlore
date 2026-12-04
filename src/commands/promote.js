@@ -4,13 +4,13 @@ import { join, relative } from 'node:path'
 import { PACKAGE, parseArgs } from '../cli.js'
 import { cleanScope, renderedLine } from '../compile.js'
 import { DEFAULTS } from '../config.js'
-import { stringify } from '../frontmatter.js'
 import * as git from '../git.js'
 import { acquireLock, listCandidates, loadState, releaseLock, removeCandidates, saveState } from '../inbox.js'
-import { asList, loadDecisions, loadRules, nextDecisionNumber, writeDecision, writeRule } from '../model.js'
+import { asList, attachConfirmations, authorsOf, confirmationFile, loadDecisions, loadRules, nextDecisionNumber, seenOf, writeConfirmation,
+  writeDecision, writeRule } from '../model.js'
 import { decisionsDir, rulesDir } from '../paths.js'
 import { scrub } from '../scrub.js'
-import { fingerprint, nowIso, sameLearning, slugify, today, writeFileAtomic } from '../util.js'
+import { fingerprint, nowIso, sameLearning, slugify, today } from '../util.js'
 
 /**
  * `text` is the scrubbed body a new item puts in the repository ('' when nothing of the learning's text leaves the
@@ -26,7 +26,7 @@ import { fingerprint, nowIso, sameLearning, slugify, today, writeFileAtomic } fr
 
 /** Default for `promote.maxPerPr`: a PR stays reviewable. */
 export const MAX_PER_PR = 15
-const LEARNING_PATHS = ['.agentlore/rules', '.agentlore/decisions']
+const LEARNING_PATHS = ['.agentlore/rules', '.agentlore/decisions', '.agentlore/confirmations']
 /** After a failed run, promote --auto waits this long before trying again (status reports the same wait). */
 export const ERROR_BACKOFF_MS = 60 * 60_000
 
@@ -53,7 +53,7 @@ const matches = (a, c) => fingerprint(a.title, a.body) === c.fingerprint || same
 /**
  * The team rule or decision a candidate is the same learning as. A candidate whose `confirms` names an item (capture
  * found a team rule this author is not listed on yet) gets that item; otherwise the first match. Either way the
- * author is added and the rule's `seen` goes up instead of a second file being written.
+ * author's confirmation file is added (and the rule's `seen` goes up) instead of a second rule being written.
  * @param {Array<{ id: string, data: Record<string, any>, body: string }>} pool @param {'rule'|'decision'} kind @param {Candidate} c
  */
 function findMatch(pool, kind, c) {
@@ -89,6 +89,7 @@ export function rank(entries) {
 export function rankCandidates(dir, candidates, fallbackAuthor) {
   const rules = loadRules(dir)
   const decisions = loadDecisions(dir)
+  attachConfirmations(dir, rules, decisions)
   /** @type {Candidate[]} */
   const known = []
   /** @type {Ranked[]} */
@@ -97,18 +98,19 @@ export function rankCandidates(dir, candidates, fallbackAuthor) {
     const kind = c.kind === 'decision' ? 'decision' : 'rule'
     const author = oneLine(c.author || fallbackAuthor) || 'unknown'
     const match = findMatch(kind === 'decision' ? decisions : rules, kind, c)
-    const authors = match ? asList(match.data.authors) : []
-    if (match && authors.includes(author)) { known.push(c); continue }
-    const seen = match ? (Number(match.data.seen) || authors.length || 1) + 1 : (Number(/** @type {any} */ (c).seen) || 1)
+    if (match && authorsOf(match).includes(author)) { known.push(c); continue }
+    const seen = match ? seenOf(match) + 1 : (Number(/** @type {any} */ (c).seen) || 1)
     fresh.push({ c, seen })
   }
   return { known, fresh: rank(fresh) }
 }
 
 /**
- * Merges candidates into the rules and decisions under `dir`: a match gets `seen` + 1 and the author; anything else
- * becomes a new rule (approved, seen 1) or decision (accepted, next number: merging the PR is the approval, and a
- * reviewer sets `status: proposed` to keep one out). With `write: false` nothing is written.
+ * Merges candidates into the rules and decisions under `dir`: a match gets the author's confirmation file
+ * (`.agentlore/confirmations/<rules|decisions>/<id>/<author>.md`, which raises a rule's `seen` by one); the item's own
+ * file is never edited, so two developers confirming the same rule at once never conflict. Anything else becomes a new
+ * rule (approved, seen 1) or decision (accepted, next number: merging the PR is the approval, and a reviewer sets
+ * `status: proposed` to keep one out). With `write: false` nothing is written.
  * @param {string} dir @param {Candidate[]} candidates @param {string} fallbackAuthor @param {{ write?: boolean }} [opts]
  * @returns {Item[]}
  */
@@ -116,6 +118,7 @@ export function applyCandidates(dir, candidates, fallbackAuthor, opts = {}) {
   const write = opts.write !== false
   const rules = loadRules(dir)
   const decisions = loadDecisions(dir)
+  attachConfirmations(dir, rules, decisions)
   const takenIds = new Set(rules.map((r) => r.id))
   let nextNumber = Number(nextDecisionNumber(dir))
   /** @type {Item[]} */
@@ -132,15 +135,11 @@ export function applyCandidates(dir, candidates, fallbackAuthor, opts = {}) {
     const pool = kind === 'decision' ? decisions : rules
     const match = findMatch(pool, kind, c)
     if (match) {
-      const authors = asList(match.data.authors)
-      if (authors.includes(author)) { items.push({ ...base, action: 'known', id: match.id, file: match.rel, text: '', line: '' }); continue }
-      match.data.authors = [...authors, author]
-      if (kind === 'rule') {
-        match.data.seen = (Number(match.data.seen) || 1) + 1
-        match.data.updated = today()
-      }
-      if (write) writeFileAtomic(match.file, stringify(match.data, match.body), undefined, dir)
-      items.push({ ...base, action: 'seen', id: match.id, file: match.rel, seen: Number(match.data.seen) || undefined,
+      if (authorsOf(match).includes(author)) { items.push({ ...base, action: 'known', id: match.id, file: match.rel, text: '', line: '' }); continue }
+      const file = confirmationFile(dir, kind, match, author)
+      if (write) writeConfirmation(dir, file, author)
+      match.confirmed = [...(match.confirmed || []), author]
+      items.push({ ...base, action: 'seen', id: match.id, file: relative(dir, file), seen: kind === 'rule' ? seenOf(match) : undefined,
         text: '', line: renderedLine({ ...match, kind }) })
       continue
     }

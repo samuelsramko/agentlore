@@ -20,6 +20,8 @@ export const ctxDir = (root) => join(root, '.agentlore')
 export const rulesDir = (root) => join(root, '.agentlore', 'rules')
 /** @param {string} root */
 export const decisionsDir = (root) => join(root, '.agentlore', 'decisions')
+/** One small file per developer who confirmed a rule or decision (see SPEC.md "Confirmation"). @param {string} root */
+export const confirmationsDir = (root) => join(root, '.agentlore', 'confirmations')
 /** @param {string} root */
 export const configFile = (root) => join(root, '.agentlore', 'config.json')
 

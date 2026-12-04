@@ -25,8 +25,8 @@ agentlore: would promote 2 learnings from Alice Example on a new branch agentlor
   dry run: nothing was written
 ```
 
-A learning that matches an existing rule shows `seen +1`; with `--verbose` it says that only your name is added and its
-text stays on your machine.
+A learning that matches an existing rule shows `seen +1` and the confirmation file it adds; with `--verbose` it says
+that only your name is added and its text stays on your machine.
 
 ## What happens
 
@@ -41,15 +41,22 @@ text stays on your machine.
    has no `.agentlore/config.json` yet, promote stops: merge the setup pull request first.
 4. **Pick at most the room left** (`promote.maxPerPr`, default 15, minus what your open pull request already holds),
    ranked by `seen` across authors first (a learning that confirms an existing rule counts as that rule's `seen` + 1),
-   then the most recently captured, then the shortest. Learnings that are already team rules with you as an author
+   then the most recently captured, then the shortest. Each file the pull request adds or changes under `rules/`,
+   `decisions/` and `confirmations/` counts as one learning. Learnings that are already team rules with you as an author
    just leave the inbox. The rest stay in the inbox for the next run, and the pull request body says how many wait.
    When your pull request is full, nothing is added until it is merged or closed.
 5. **Merge the learnings into `.agentlore/`.**
    - A learning that matches an existing rule or decision (same fingerprint, word similarity of at least 0.8, or a
-     near-identical title; see [capture.md](capture.md#duplicates)) adds you to `authors`; a rule's `seen` goes up and
-     `updated` is set to today.
+     near-identical title; see [capture.md](capture.md#duplicates)) adds your confirmation:
+     `.agentlore/confirmations/rules/<rule-id>/<your-name>.md` (decisions: `confirmations/decisions/<NNNN>/`), a small
+     file with your name and the date. The rule's own file is not changed; its `seen` counts the confirmations and its
+     authors include theirs. So two developers whose agents confirm the same rule at the same time add two different
+     files, and their pull requests never conflict.
    - Anything new becomes `.agentlore/rules/<id>.md` (`status: approved`, `seen: 1`, `origin: <tool> <source>`) or
-     `.agentlore/decisions/<NNNN>-<slug>.md` with the next number and `status: accepted`.
+     `.agentlore/decisions/<NNNN>-<slug>.md` with the next number on the base branch and `status: accepted`. When
+     another pull request open at the same time takes the same number, both still pass the check and merge; after
+     the merge, the workflow's compile job gives the decision that reached the base branch later the next free number
+     (see [compile.md](compile.md#--pr-the-regenerated-files-after-a-merge)).
    - Every learning is scrubbed again before it is written.
 6. **Commit and push** only `.agentlore/` (`agentlore: N learnings from <you>`) to `origin/<branch>`. The instruction
    files are not part of the pull request, so two developers' pull requests never conflict on them. agentlore's

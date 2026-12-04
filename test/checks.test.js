@@ -85,8 +85,8 @@ test('schema: duplicate ids are reported on every file that uses them', () => {
   assert.match(findings[0].message, /decision id "0003" is also used by .agentlore\/decisions\/0003-b\.md/)
 })
 
-test('schema: a duplicate decision number says how to fix it: the next free number', () => {
-  // Two pull requests each added decision 0002; 0005 is the highest number, so 0006 is free.
+test('schema: a shared decision number is a warning: the compile job renumbers it after the merge', () => {
+  // Two pull requests open at once each added decision 0002, and both merged cleanly.
   const findings = checkSchema([], [
     doc('.agentlore/decisions/0002-use-the-ledger.md', { id: '0002', title: 'Use the ledger', status: 'accepted' }),
     doc('.agentlore/decisions/0002-queue-emails.md', { id: '0002', title: 'Queue emails', status: 'accepted' }),
@@ -94,22 +94,20 @@ test('schema: a duplicate decision number says how to fix it: the next free numb
   ])
   assert.equal(findings.length, 2)
   for (const f of findings) {
-    assert.match(f.message, /; renumber one of them with the next free number: rename its file to 0006-<slug>\.md and set id: "0006"$/)
+    assert.equal(f.severity, 'warning')
+    assert.match(f.message, /; after the merge, the workflow's compile job \(agentlore compile --pr\) gives the one that reached the base branch later the next free number; without that job, rename that one to the next free number and set its id$/)
   }
-  // Three files with one number, and a second clash: each clash gets numbers of its own.
-  const more = checkSchema([], [
-    doc('.agentlore/decisions/0001-a.md', { id: '0001', title: 'A', status: 'accepted' }),
-    doc('.agentlore/decisions/0001-b.md', { id: '0001', title: 'B', status: 'accepted' }),
-    doc('.agentlore/decisions/0001-c.md', { id: '0001', title: 'C', status: 'accepted' }),
-    doc('.agentlore/decisions/0002-d.md', { id: '0002', title: 'D', status: 'accepted' }),
-    doc('.agentlore/decisions/0002-e.md', { id: '0002', title: 'E', status: 'accepted' }),
-  ]).map((f) => f.message).filter((m) => /is also used by/.test(m))
-  assert.equal(more.length, 5)
-  assert.ok(more.filter((m) => /decision id "0001"/.test(m)).every((m) => /next free numbers 0003, 0004 \(file name and id\)$/.test(m)), more.join('\n'))
-  assert.ok(more.filter((m) => /decision id "0002"/.test(m)).every((m) => /rename its file to 0005-<slug>\.md and set id: "0005"$/.test(m)), more.join('\n'))
-  // Rules: the id is the file name, so the fix is another id and a matching file name.
-  const rules = checkSchema([rule('use-pnpm', 'A'), { ...rule('use-pnpm', 'B'), rel: '.agentlore/rules/use-pnpm-copy.md' }], []).map((f) => f.message)
-  assert.ok(rules.some((m) => /rule id "use-pnpm" is also used by .*; give one of them another id and rename its file to match$/.test(m)), rules.join('\n'))
+  // Rules: the id is the file name, so the fix is another id and a matching file name, and it is an error.
+  const rules = checkSchema([rule('use-pnpm', 'A'), { ...rule('use-pnpm', 'B'), rel: '.agentlore/rules/use-pnpm-copy.md' }], [])
+  const shared = rules.filter((f) => /is also used by/.test(f.message))
+  assert.ok(shared.length && shared.every((f) => f.severity === 'error'))
+  assert.ok(shared.some((f) => /rule id "use-pnpm" is also used by .*; give one of them another id and rename its file to match$/.test(f.message)), shared.map((f) => f.message).join('\n'))
+  // A decision id that is not four digits is already an error; sharing it stays one.
+  const odd = checkSchema([], [
+    doc('.agentlore/decisions/x-a.md', { id: 'x', title: 'A', status: 'accepted' }),
+    doc('.agentlore/decisions/x-b.md', { id: 'x', title: 'B', status: 'accepted' }),
+  ]).filter((f) => /is also used by/.test(f.message))
+  assert.ok(odd.length === 2 && odd.every((f) => f.severity === 'error'))
 })
 
 test('isIsoDate accepts real YYYY-MM-DD dates only', () => {

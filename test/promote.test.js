@@ -79,23 +79,35 @@ test('promote pushes a agentlore branch and opens a draft PR without touching th
   assert.deepEqual(readdirSync(stateDir(root)).filter((f) => f.startsWith('wt-')), [])
 })
 
-test('a learning that matches an existing rule increments seen and adds the author', () => {
+test('a learning that matches an existing rule adds a confirmation file: seen +1, the rule file stays as it is', () => {
   const { root, bare, env } = makeRepo(base)
   // not the same fingerprint as the rule, but similar enough (>= 0.8)
   addCandidate(root, candidate('Use pnpm, not npm', 'Use pnpm for every install and every script.'))
   const r = cli(['promote'], { cwd: root, env })
   assert.equal(r.status, 0, r.stderr)
   const branch = String(remoteBranches(bare).find((b) => b.startsWith('agentlore/')))
-  const rule = parse(showAt(bare, branch, '.agentlore/rules/use-pnpm.md'))
-  assert.equal(rule.data.seen, 2)
-  assert.deepEqual(rule.data.authors, ['bob', 'Alice Example'])
-  assert.equal(rule.data.created, '2026-11-01')
-  assert.notEqual(rule.data.updated, '2026-11-01')
+  // the PR never edits the rule's file, so a second developer confirming it at the same time cannot conflict
+  const confirmation = '.agentlore/confirmations/rules/use-pnpm/alice-example.md'
+  assert.deepEqual(git(['diff', '--name-only', `main...${branch}`], bare).split('\n'), [confirmation])
+  const c = parse(showAt(bare, branch, confirmation))
+  assert.deepEqual(Object.keys(c.data), ['author', 'date'])
+  assert.equal(c.data.author, 'Alice Example')
+  assert.match(String(c.data.date), /^\d{4}-\d{2}-\d{2}$/)
+  assert.equal(c.body, '')
   assert.equal(git(['ls-tree', '--name-only', `${branch}:.agentlore/rules`], bare), 'use-pnpm.md')
-  assert.match(r.stdout, /seen \+1 \(now 2\)/)
+  assert.match(r.stdout, /seen \+1 \(now 2\)\s+Use pnpm, not npm  \(\.agentlore\/confirmations\/rules\/use-pnpm\/alice-example\.md\)/)
+  assert.match(ghPrs(env)[0].body, /\| seen \+1 \(now 2\) \| Use pnpm, not npm<br>`\.agentlore\/confirmations\/rules\/use-pnpm\/alice-example\.md`/)
+
+  // the same learning again after the merge: Alice is an author now, so it just leaves the inbox
+  git(['fetch', '-q', 'origin'], root)
+  git(['merge', '-q', '--no-edit', `origin/${branch}`], root)
+  git(['push', '-q', 'origin', 'HEAD:main'], root)
+  addCandidate(root, candidate('Use pnpm, not npm', 'Use pnpm for every install and every script, always.'))
+  const again = cli(['promote', '--json'], { cwd: root, env })
+  assert.equal(JSON.parse(again.stdout).status, 'known', again.stdout)
 })
 
-test('a learning capture marked as confirming a team rule raises its seen count instead of adding a file', () => {
+test('a learning capture marked as confirming a team rule raises its seen count instead of adding a rule', () => {
   const { root, bare, env } = makeRepo(base)
   // a paraphrased body (word-set similarity far below 0.8) under a near-identical title: the same rule
   addCandidate(root, candidate('Use pnpm and not npm', 'The lockfile is pnpm-lock.yaml; commit it with every dependency change.'))
@@ -105,11 +117,9 @@ test('a learning capture marked as confirming a team rule raises its seen count 
   assert.equal(r.status, 0, r.stderr)
   const branch = String(remoteBranches(bare).find((b) => b.startsWith('agentlore/')))
   assert.deepEqual(git(['diff', '--name-only', `main...${branch}`], bare).split('\n').sort(),
-    ['.agentlore/decisions/0001-payments-go-through-the-ledger-service.md', '.agentlore/rules/use-pnpm.md'])
-  const rule = parse(showAt(bare, branch, '.agentlore/rules/use-pnpm.md'))
-  assert.equal(rule.data.seen, 2)
-  assert.deepEqual(rule.data.authors, ['bob', 'Alice Example'])
-  assert.deepEqual(parse(showAt(bare, branch, '.agentlore/decisions/0001-payments-go-through-the-ledger-service.md')).data.authors, ['bob', 'Carol'])
+    ['.agentlore/confirmations/decisions/0001/carol.md', '.agentlore/confirmations/rules/use-pnpm/alice-example.md'])
+  assert.equal(parse(showAt(bare, branch, '.agentlore/confirmations/rules/use-pnpm/alice-example.md')).data.author, 'Alice Example')
+  assert.equal(parse(showAt(bare, branch, '.agentlore/confirmations/decisions/0001/carol.md')).data.author, 'Carol')
   assert.match(r.stdout, /seen \+1 \(now 2\)\s+Use pnpm and not npm/)
   assert.match(r.stdout, /decision: author added\s+Ledger writes/)
 })
@@ -234,7 +244,7 @@ test('promote.maxPerPr caps each PR; the rest waits, and a full PR gets nothing 
   assert.match(r.stdout, /2 more stay in your inbox/)
   const branch = String(remoteBranches(bare).find((b) => b.startsWith('agentlore/')))
   const files = git(['diff', '--name-only', `main...${branch}`, '--', '.agentlore'], bare).split('\n').sort()
-  assert.deepEqual(files, ['.agentlore/rules/newest-learning-about-tests.md', '.agentlore/rules/use-pnpm.md'])
+  assert.deepEqual(files, ['.agentlore/confirmations/rules/use-pnpm/alice-example.md', '.agentlore/rules/newest-learning-about-tests.md'])
   assert.deepEqual(listCandidates(root).map((c) => c.title).sort(), ['Middle learning about docs', 'Oldest learning about logs'])
   assert.match(ghPrs(env)[0].body, /\*\*2 more learnings are waiting\*\* in Alice Example's inbox\. A agentlore PR holds at most 2/)
 
